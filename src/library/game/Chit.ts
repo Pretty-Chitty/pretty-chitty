@@ -566,7 +566,13 @@ export class Chit extends ObjectWithProps {
     if (!propsOnly) {
       this.id = j.id;
 
-      this._parentFallback = inflateValue(j._parentFallback);
+      // A fallback can outlive the chit it names (a drop spot a piece was made to rise out of, rebuilt since): it is
+      // only where the chit animates from or back to, so a missing one is dropped rather than failing the whole load.
+      try {
+        this._parentFallback = inflateValue(j._parentFallback);
+      } catch {
+        this._parentFallback = undefined;
+      }
 
       // a chit appearing for the first time starts in its fallback (its bag), so it is seen coming out of it. A chit
       // that already has a parent is not new: hopping it through the bag would clear its parent's outlet, which an

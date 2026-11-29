@@ -104,7 +104,7 @@ export class SceneWrapper {
     const props = [
       material.uuid || "no-uuid",
       material.transparent || false,
-      material.opacity || 1,
+      material.opacity ?? 1, // not ||: an invisible pane (opacity 0) must hash differently from an opaque one
       material.alphaTest || 0,
       material.side || 0,
       material.map?.uuid || "no-map",
