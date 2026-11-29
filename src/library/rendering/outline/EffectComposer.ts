@@ -12,7 +12,7 @@ import {
 } from "three";
 import { Camera, Pass } from "./types";
 import { ShaderPass } from "./ShaderPass";
-import { CopyShader } from "./shaders";
+import { CopyShader, POST_UV_SCALE } from "./shaders";
 import { SceneWrapper } from "./SceneWrapper";
 
 type RTParams = ConstructorParameters<typeof WebGLRenderTarget>[2];
@@ -73,17 +73,15 @@ export class EffectComposer {
 
     this.renderTarget = renderTarget;
 
-    // Create second render target for ping-pong rendering
-    this.renderTarget2 = renderTarget.clone();
-    this.renderTarget2.texture.name = `EffectComposer.rt2.${this.textureId}`;
-    this.renderTarget2.texture.generateMipmaps = false;
-
-    // Create depth texture for second render target too
-    this.renderTarget2.depthTexture = new DepthTexture(
+    // Second render target for ping-pong rendering. The scene renders into the first (with the depth the outline
+    // pass reads); only full-screen passes write the second, so it has no depth buffer.
+    this.renderTarget2 = new WebGLRenderTarget(
       Math.max(1, Math.floor(this._width * this._pixelRatio)),
       Math.max(1, Math.floor(this._height * this._pixelRatio)),
+      { ...this._rtParams, depthBuffer: false },
     );
-    if (renderer.capabilities.isWebGL2) this.renderTarget2.depthTexture.type = FloatType;
+    this.renderTarget2.texture.name = `EffectComposer.rt2.${this.textureId}`;
+    this.renderTarget2.texture.generateMipmaps = false;
 
     this.copyPass = new ShaderPass(CopyShader, this.textureId);
   }
@@ -150,6 +148,28 @@ export class EffectComposer {
         console.log(`  Pass ${index} (${passName}): ${time.toFixed(2)}ms`);
       });
     }
+  }
+
+  /** The targets' size in physical pixels (they hold any panel up to this size). */
+  get capacity(): { width: number; height: number } {
+    return { width: this.renderTarget.width, height: this.renderTarget.height };
+  }
+
+  /**
+   * Render the next frames into the bottom-left width x height (physical pixels) of the targets: one panel's size,
+   * at most the capacity. Sets every target's viewport and scissor and the full-screen passes' uv scale.
+   */
+  setViewport(width: number, height: number): void {
+    const { width: cw, height: ch } = this.capacity;
+    const w = Math.min(width, cw);
+    const h = Math.min(height, ch);
+    for (const t of [this.renderTarget, this.renderTarget2]) {
+      t.viewport.set(0, 0, w, h);
+      t.scissor.set(0, 0, w, h);
+      t.scissorTest = true;
+    }
+    for (const pass of this.passes) (pass as { setViewport?: (w: number, h: number) => void }).setViewport?.(w, h);
+    POST_UV_SCALE.value.set(w / cw, h / ch);
   }
 
   setSize(width: number, height: number): void {

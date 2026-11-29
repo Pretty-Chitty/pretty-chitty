@@ -9,6 +9,7 @@ import { SinglePanel } from "./SinglePanel";
 import { MultiPanel } from "./MultiPanel";
 import { Chit } from "../../game/Chit";
 import Hammer from "@egjs/hammerjs";
+import { createGestureManager } from "../../utilities/gestureManager";
 import { PanelPositioningContext, ViewerPosition } from "../../hooks/usePanelPositioning";
 import { ViewerWrapper } from "./ViewerWrapper";
 import { PanelNavigation, PanelNavigationContext, usePublishPanelNavigation } from "../../hooks/usePanelNavigation";
@@ -136,7 +137,7 @@ export function PanelContents({
       return;
     }
 
-    const hammer = new Hammer.Manager(el);
+    const hammer = createGestureManager(el);
 
     hammer.add(new Hammer.Tap({ event: "doubletap", taps: 2, interval: 300, threshold: 5, posThreshold: 50 }));
     hammer.add(new Hammer.Tap({ event: "singletap", time: 400 }));
@@ -224,11 +225,13 @@ export function PanelContents({
       activeViewer.handlers.onPan?.(dx, dy, ev);
     });
 
-    hammer.on("panend", () => {
-      if (activeViewer) {
-        activeViewer.handlers.onPanEnd?.();
-      }
+    // A cancelled pan (the browser took the touch over, or a lift was lost: see createGestureManager) ends the same
+    // way, so a chit being dragged is let go rather than left hanging. Forget the viewer first, so even a handler that
+    // throws leaves nothing behind.
+    hammer.on("panend pancancel", () => {
+      const viewer = activeViewer;
       activeViewer = null;
+      viewer?.handlers.onPanEnd?.();
     });
 
     // Pinch handlers
@@ -255,10 +258,11 @@ export function PanelContents({
       }
     });
 
-    hammer.on("pinchend", () => {
-      activeViewer?.handlers.onPinchEnd?.();
+    hammer.on("pinchend pinchcancel", () => {
+      const viewer = activeViewer;
       activeViewer = null;
       pinchCancelled = true;
+      viewer?.handlers.onPinchEnd?.();
     });
 
     return () => {

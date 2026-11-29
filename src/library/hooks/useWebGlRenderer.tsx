@@ -24,13 +24,16 @@ interface ComposerEntry {
 class WebGLRendererWrapper {
   public referenceCount = 0;
   private renderer: WebGLRenderer;
-  private composerPool = new Map<string, ComposerEntry>();
+  // One composer for every panel. Its targets are kept at the renderer's size (the largest panel drawn, shrunk
+  // with it) and each panel renders into their bottom-left corner. A pool keyed by panel size kept a full set
+  // (scene, depth, ID and outline buffers) for every size a layout had ever shown: ~200 MB on a phone whose layout
+  // gave five panel heights.
+  private post: ComposerEntry | undefined;
   private memoryExtension: any;
   private loseContextExt: WEBGL_lose_context | null = null;
   private currentWidth = 0;
   private currentHeight = 0;
   public pixelRatio = Math.max(1.5, typeof window !== "undefined" ? window.devicePixelRatio : 1.5);
-  private maxComposers = 8;
   private _contextLost = false;
   private _restoreScheduled = false;
   private _lastLossAt = 0;
@@ -40,7 +43,9 @@ class WebGLRendererWrapper {
   public readonly isWebGL2: boolean;
 
   constructor() {
-    this.renderer = new WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
+    // No antialias: the scene renders into the composer's targets (never multisampled), and the canvas only receives
+    // the final full-screen copy, which multisampling can't change. It cost the canvas a 4x colour and depth buffer.
+    this.renderer = new WebGLRenderer({ alpha: true, antialias: false, preserveDrawingBuffer: true });
 
     // Check if WebGL context is available
     if (!this.renderer.getContext()) {
@@ -84,15 +89,11 @@ class WebGLRendererWrapper {
     this._contextLost = true;
     this._lastLossAt = Date.now();
     console.warn(
-      `[WebGLRenderer] Context lost (source=${source}, alreadyLost=${wasLost}, size=${this.currentWidth}x${this.currentHeight}, composers=${this.composerPool.size})`,
+      `[WebGLRenderer] Context lost (source=${source}, alreadyLost=${wasLost}, size=${this.currentWidth}x${this.currentHeight})`,
     );
 
     // All render targets are invalid — drop them so we don't keep using stale ones
-    for (const entry of this.composerPool.values()) {
-      entry.composer.dispose();
-      entry.outlinePass.dispose();
-    }
-    this.composerPool.clear();
+    this.disposeComposer();
 
     // If the loss was silent (no event from the browser), the matching `restored`
     // event also won't fire on its own. Schedule a forced restore so rendering
@@ -191,40 +192,25 @@ class WebGLRendererWrapper {
     return () => this._dirtyCallbacks.delete(cb);
   }
 
-  private evictLeastRecentlyUsedComposer() {
-    let oldestKey: string | null = null;
-    let oldestTime = Date.now();
-
-    for (const [key, entry] of this.composerPool.entries()) {
-      if (entry.referenceCount === 0 && entry.lastUsed < oldestTime) {
-        oldestTime = entry.lastUsed;
-        oldestKey = key;
-      }
-    }
-
-    if (oldestKey) {
-      const entry = this.composerPool.get(oldestKey)!;
-      entry.composer.dispose();
-      entry.outlinePass.dispose();
-      this.composerPool.delete(oldestKey);
-    }
+  private disposeComposer() {
+    if (!this.post) return;
+    this.post.composer.dispose();
+    this.post.outlinePass.dispose();
+    this.post = undefined;
   }
 
-  private getOrCreateComposer(width: number, height: number, transparent: boolean, theme: GameTheme): ComposerEntry {
-    const key = `${width}_${height}_${transparent}`;
-    let entry = this.composerPool.get(key);
+  /** The shared composer, sized to the renderer and set to draw a width x height panel (physical pixels). */
+  private getComposer(width: number, height: number, transparent: boolean, theme: GameTheme): ComposerEntry {
+    let entry = this.post;
+    const cw = Math.max(1, this.currentWidth);
+    const ch = Math.max(1, this.currentHeight);
 
     if (!entry) {
-      // If we're at capacity, evict the least recently used composer
-      if (this.composerPool.size >= this.maxComposers) {
-        this.evictLeastRecentlyUsedComposer();
-      }
-
-      const composer = new EffectComposer(this.renderer, width, height);
+      const composer = new EffectComposer(this.renderer, cw, ch);
       const renderPass = new RenderPass();
       // width/height are already physical pixels; pixelRatio=1 so the pass
       // doesn't scale them again when creating its internal render targets.
-      const outlinePass = new IDBasedOutlinePass(new Vector2(width, height), 1);
+      const outlinePass = new IDBasedOutlinePass(new Vector2(cw, ch), 1);
       const outputPass = new OutputPass();
 
       // Configure transparency
@@ -233,12 +219,6 @@ class WebGLRendererWrapper {
         renderPass.clearAlpha = 0;
         renderPass.clearDepth = true;
       }
-
-      // Configure outline pass
-      outlinePass.edgeStrength = theme.chitOutlineStrength;
-      outlinePass.edgeThickness = theme.chitOutlineWidth * this.pixelRatio;
-      // outlinePass.debugShowIDDepth = true; // Uncomment to show ID depth buffer
-      // outlinePass.debugShowDepthDiff = true; // Uncomment to show depth difference visualization
 
       const depthPass = new DepthVisualizationPass();
       depthPass.renderToScreen = false;
@@ -250,7 +230,7 @@ class WebGLRendererWrapper {
       composer.addPass(outlinePass);
       composer.addPass(outputPass);
 
-      entry = {
+      entry = this.post = {
         composer,
         renderPass,
         outlinePass,
@@ -258,10 +238,18 @@ class WebGLRendererWrapper {
         referenceCount: 0,
         lastUsed: Date.now(),
       };
-
-      this.composerPool.set(key, entry);
+    } else if (entry.composer.capacity.width !== cw || entry.composer.capacity.height !== ch) {
+      // the renderer grew for a bigger panel, or shrank once it went away: follow it
+      entry.composer.setSize(cw, ch);
     }
 
+    // Configure outline pass
+    entry.outlinePass.edgeStrength = theme.chitOutlineStrength;
+    entry.outlinePass.edgeThickness = theme.chitOutlineWidth * this.pixelRatio;
+    // outlinePass.debugShowIDDepth = true; // Uncomment to show ID depth buffer
+    // outlinePass.debugShowDepthDiff = true; // Uncomment to show depth difference visualization
+
+    entry.composer.setViewport(width, height);
     entry.lastUsed = Date.now();
     return entry;
   }
@@ -365,7 +353,7 @@ class WebGLRendererWrapper {
 
     // Get or create appropriate composer
     const transparent = true; // Always use transparent for composition
-    const entry = this.getOrCreateComposer(width, height, transparent, theme);
+    const entry = this.getComposer(width, height, transparent, theme);
 
     entry.referenceCount++;
 
@@ -423,10 +411,10 @@ class WebGLRendererWrapper {
   }
 
   updateTheme(theme: GameTheme) {
-    // Update all existing composers with new theme settings
-    for (const entry of this.composerPool.values()) {
-      entry.outlinePass.edgeStrength = theme.chitOutlineStrength;
-      entry.outlinePass.edgeThickness = theme.chitOutlineWidth;
+    // the composer takes the theme's outline settings each time it renders a panel
+    if (this.post) {
+      this.post.outlinePass.edgeStrength = theme.chitOutlineStrength;
+      this.post.outlinePass.edgeThickness = theme.chitOutlineWidth * this.pixelRatio;
     }
   }
 
@@ -443,18 +431,13 @@ class WebGLRendererWrapper {
       points: info.render.points,
       lines: info.render.lines,
       frame: info.render.frame,
-      composerPoolSize: this.composerPool.size,
+      composerPoolSize: this.post ? 1 : 0,
       rendererSize: `${this.currentWidth}x${this.currentHeight}`,
     };
   }
 
   dispose() {
-    // Dispose all composers
-    for (const entry of this.composerPool.values()) {
-      entry.composer.dispose();
-      entry.outlinePass.dispose();
-    }
-    this.composerPool.clear();
+    this.disposeComposer();
 
     // Dispose renderer
     this.renderer.dispose();

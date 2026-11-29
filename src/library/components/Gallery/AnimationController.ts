@@ -114,6 +114,21 @@ export class AnimationController {
       .start();
   }
 
+  /**
+   * The layout changed under the pan (the item step became `factor` times what it was): move to the same item, not
+   * the same pixel offset, within [min, max]. A running snap jumps to its (rescaled) end.
+   */
+  rescale(factor: number, min: number, max: number, items: BuiltItem[]) {
+    this.stop();
+    const x = Math.max(min, Math.min(max, this.targetOffsetX * factor));
+    this.offsetX = x;
+    this.targetOffsetX = x;
+    this.dirty = true;
+    items.forEach((item) => {
+      item.baseOffsetX = x;
+    });
+  }
+
   update(): boolean {
     let changed = this.dirty;
 

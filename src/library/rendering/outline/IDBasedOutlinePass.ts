@@ -23,7 +23,7 @@ import { InterMeshEdgeDetectionPass } from "./passes/InterMeshEdgeDetectionPass"
 import { DebugIDMappingPass } from "./passes/DebugIDMappingPass";
 import { DepthOcclusionPass } from "./passes/DepthOcclusionPass";
 import { FullScreenQuad } from "./FullScreenQuad";
-import { CopyShader } from "./shaders";
+import { CopyShader, POST_UV_SCALE, POST_VERTEX, withPostUv } from "./shaders";
 import { SceneWrapper } from "./SceneWrapper";
 
 export class IDBasedOutlinePass extends Pass {
@@ -47,12 +47,11 @@ export class IDBasedOutlinePass extends Pass {
   materialCopy!: ShaderMaterial;
   copyUniforms!: Record<string, IUniform>;
 
-  // Render targets
+  // Render targets: the ID buffer (with the depth its meshes were drawn at) and the same after depth occlusion. The
+  // scene is copied straight into the composer's write buffer and the outlines drawn over it there, so this pass
+  // needs no temp or edge buffer of its own.
   private renderTargetIDBuffer!: WebGLRenderTarget;
   private renderTargetIDBufferFiltered!: WebGLRenderTarget; // Filtered ID buffer after depth occlusion
-  private renderTargetTempBuffer!: WebGLRenderTarget; // Dedicated temp buffer to avoid sharing conflicts
-  private renderTargetEdgeBuffer1!: WebGLRenderTarget;
-  private renderTargetEdgeBuffer2!: WebGLRenderTarget; // For depth occlusion pass output
 
   // ID rendering components
   private sharedIDMaterial!: ShaderMaterial; // Single shared material
@@ -71,12 +70,11 @@ export class IDBasedOutlinePass extends Pass {
     this.instanceId = ++IDBasedOutlinePass.instanceCounter;
     // Initialize ID-based components
     this.initializeMaterials();
-    this.initializeRenderTargets();
     this.initializeIDComponents();
   }
 
   private initializeMaterials(): void {
-    this.copyUniforms = UniformsUtils.clone(CopyShader.uniforms);
+    this.copyUniforms = withPostUv(UniformsUtils.clone(CopyShader.uniforms));
     (this.copyUniforms["opacity"].value as number) = 1.0;
     this.materialCopy = new ShaderMaterial({
       uniforms: this.copyUniforms,
@@ -107,19 +105,11 @@ export class IDBasedOutlinePass extends Pass {
     this.renderTargetIDBuffer.depthTexture = new DepthTexture(resx, resy);
     // this.renderTargetIDBuffer.depthTexture.type = FloatType;
 
-    // Create filtered ID buffer (same resolution as ID buffer, for after occlusion filtering)
-    this.renderTargetIDBufferFiltered = new WebGLRenderTarget(resx, resy, pars);
+    // Create filtered ID buffer (same resolution as ID buffer, for after occlusion filtering). Only full-screen quads
+    // draw into it, so it has no depth buffer.
+    this.renderTargetIDBufferFiltered = new WebGLRenderTarget(resx, resy, { ...pars, depthBuffer: false });
     this.renderTargetIDBufferFiltered.texture.name = "IDBasedOutline.idBufferFiltered";
     this.renderTargetIDBufferFiltered.texture.generateMipmaps = false;
-
-    // Create dedicated temp buffer to avoid cross-contamination
-    this.renderTargetTempBuffer = new WebGLRenderTarget(
-      this.resolution.x * this.pixelRatio,
-      this.resolution.y * this.pixelRatio,
-      pars,
-    );
-    this.renderTargetTempBuffer.texture.name = "IDBasedOutline.tempBuffer";
-    this.renderTargetTempBuffer.texture.generateMipmaps = false;
 
     // Create ID-based edge detection pass
     this.idBasedEdgeDetectionPass = new InterMeshEdgeDetectionPass();
@@ -199,14 +189,9 @@ export class IDBasedOutlinePass extends Pass {
         tDepth: { value: null },
         cameraNear: { value: 0.1 },
         cameraFar: { value: 1000 },
+        uvScale: POST_UV_SCALE,
       },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: POST_VERTEX,
       fragmentShader: `
         uniform sampler2D tDepth;
         uniform float cameraNear;
@@ -244,14 +229,9 @@ export class IDBasedOutlinePass extends Pass {
         cameraNear: { value: 0.1 },
         cameraFar: { value: 1000 },
         diffScale: { value: 50.0 }, // Amplify differences for visibility
+        uvScale: POST_UV_SCALE,
       },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: POST_VERTEX,
       fragmentShader: `
         uniform sampler2D tSceneDepth;
         uniform sampler2D tIDDepth;
@@ -403,53 +383,20 @@ export class IDBasedOutlinePass extends Pass {
     this.depthOcclusionPass.render(renderer, this.renderTargetIDBufferFiltered);
     const occlusionTime = performance.now() - occlusionStart;
 
-    const edgeDetectStart = performance.now();
-    // Step 3: Use ID-based edge detection on the filtered ID buffer
-    this.performIDBasedEdgeDetection(renderer);
-    const edgeDetectTime = performance.now() - edgeDetectStart;
-
     const compositingStart = performance.now();
-    // Step 3: Safe composition using dedicated temporary buffer to avoid feedback loops
-    // First copy original scene to our dedicated temp buffer
+    // Step 3: copy the scene into the output buffer (readBuffer and writeBuffer are different targets, so there is
+    // no feedback loop)...
     this.fsQuad.material = this.materialCopy;
     (this.copyUniforms["tDiffuse"].value as any) = readBuffer.texture;
-    renderer.setRenderTarget(this.renderTargetTempBuffer); // Use dedicated temp buffer
-    renderer.clear(); // Clear temp buffer first
-    this.fsQuad.render(renderer);
-
-    // Use edge buffer from edge detection pass
-    const edgeTexture = this.renderTargetEdgeBuffer1.texture;
-
-    // Then composite temp + edges to final buffer (writeBuffer, not readBuffer!)
     renderer.setRenderTarget(writeBuffer);
-    renderer.clear(); // Clear the buffer to ensure proper compositing
-
-    // First: Copy temp buffer (scene) to output
-    this.fsQuad.material = this.materialCopy;
-    (this.copyUniforms["tDiffuse"].value as any) = this.renderTargetTempBuffer.texture;
+    renderer.clear();
     this.fsQuad.render(renderer);
 
-    // Second: Composite edges using premultiplied alpha blending
-    // Edge texture stores premultiplied alpha: (rgb * a, a)
+    const edgeDetectStart = performance.now();
+    // Step 4: ...and draw the outlines found in the filtered ID buffer over it, premultiplied alpha
     renderer.autoClear = false;
-
-    const originalBlending = this.materialCopy.blending;
-    const originalTransparent = this.materialCopy.transparent;
-    const originalPremultipliedAlpha = this.materialCopy.premultipliedAlpha;
-
-    this.materialCopy.blending = NormalBlending;
-    this.materialCopy.transparent = true;
-    this.materialCopy.premultipliedAlpha = true;
-    this.materialCopy.needsUpdate = true;
-
-    (this.copyUniforms["tDiffuse"].value as any) = edgeTexture;
-    this.fsQuad.render(renderer);
-
-    // Restore material blending settings
-    this.materialCopy.blending = originalBlending;
-    this.materialCopy.transparent = originalTransparent;
-    this.materialCopy.premultipliedAlpha = originalPremultipliedAlpha;
-    this.materialCopy.needsUpdate = true;
+    this.performIDBasedEdgeDetection(renderer, writeBuffer);
+    const edgeDetectTime = performance.now() - edgeDetectStart;
 
     this.restoreRenderState(renderer);
 
@@ -473,29 +420,27 @@ export class IDBasedOutlinePass extends Pass {
     }
   }
 
-  private initializeRenderTargets(): void {
-    const pars = { minFilter: LinearFilter, magFilter: LinearFilter, format: RGBAFormat } as any;
+  /** Resize the ID buffers (physical pixels; this pass is built with pixelRatio 1). */
+  override setSize(width: number, height: number): void {
+    const w = Math.max(1, Math.round(width / this.pixelRatio));
+    const h = Math.max(1, Math.round(height / this.pixelRatio));
+    if (w === this.resolution.x && h === this.resolution.y) return;
+    this.resolution.set(w, h);
+    const resx = Math.round(w * this.pixelRatio);
+    const resy = Math.round(h * this.pixelRatio);
+    this.renderTargetIDBuffer.setSize(resx, resy);
+    this.renderTargetIDBuffer.depthTexture.dispose();
+    this.renderTargetIDBuffer.depthTexture = new DepthTexture(resx, resy);
+    this.renderTargetIDBufferFiltered.setSize(resx, resy);
+  }
 
-    this.renderTargetEdgeBuffer1 = new WebGLRenderTarget(
-      this.resolution.x * this.pixelRatio,
-      this.resolution.y * this.pixelRatio,
-      pars,
-    );
-    this.renderTargetEdgeBuffer1.texture.name = "OutlinePass.edge1";
-    this.renderTargetEdgeBuffer1.texture.generateMipmaps = false;
-    // Use linear filtering for smooth edge output
-    this.renderTargetEdgeBuffer1.texture.minFilter = LinearFilter;
-    this.renderTargetEdgeBuffer1.texture.magFilter = LinearFilter;
-
-    this.renderTargetEdgeBuffer2 = new WebGLRenderTarget(
-      this.resolution.x * this.pixelRatio,
-      this.resolution.y * this.pixelRatio,
-      pars,
-    );
-    this.renderTargetEdgeBuffer2.texture.name = "OutlinePass.edge2";
-    this.renderTargetEdgeBuffer2.texture.generateMipmaps = false;
-    this.renderTargetEdgeBuffer2.texture.minFilter = LinearFilter;
-    this.renderTargetEdgeBuffer2.texture.magFilter = LinearFilter;
+  /** Draw only into the bottom-left w x h of the ID buffers (the panel's corner of the shared targets). */
+  setViewport(width: number, height: number): void {
+    for (const t of [this.renderTargetIDBuffer, this.renderTargetIDBufferFiltered]) {
+      t.viewport.set(0, 0, width, height);
+      t.scissor.set(0, 0, width, height);
+      t.scissorTest = true;
+    }
   }
 
   private renderIDBuffer(renderer: WebGLRenderer): void {
@@ -634,7 +579,7 @@ export class IDBasedOutlinePass extends Pass {
     }
   }
 
-  private performIDBasedEdgeDetection(renderer: WebGLRenderer): void {
+  private performIDBasedEdgeDetection(renderer: WebGLRenderer, target: WebGLRenderTarget): void {
     // Collect all meshes with userData.outlineColor
     const outliningMeshes: Array<{ id: number; color: Color }> = [];
 
@@ -658,7 +603,7 @@ export class IDBasedOutlinePass extends Pass {
       this.debugIDMappingPass.setIDTexture(this.renderTargetIDBufferFiltered.texture);
       this.debugIDMappingPass.setOutliningMeshes(outliningMeshes);
       this.debugIDMappingPass.setTextureSize(this.resolution.x * this.pixelRatio, this.resolution.y * this.pixelRatio);
-      this.debugIDMappingPass.render(renderer, this.renderTargetEdgeBuffer1);
+      this.debugIDMappingPass.render(renderer, target);
     } else {
       // Use normal edge detection pass on the filtered ID buffer
       this.idBasedEdgeDetectionPass.setIDTexture(this.renderTargetIDBufferFiltered.texture);
@@ -671,7 +616,7 @@ export class IDBasedOutlinePass extends Pass {
       this.idBasedEdgeDetectionPass.setThickness(this.edgeThickness);
       this.idBasedEdgeDetectionPass.setStrength(this.edgeStrength);
       this.idBasedEdgeDetectionPass.setStepSize(Math.max(1, Math.floor(this.pixelRatio))); // Skip pixels based on pixelRatio
-      this.idBasedEdgeDetectionPass.render(renderer, this.renderTargetEdgeBuffer1);
+      this.idBasedEdgeDetectionPass.render(renderer, target);
     }
   }
 
@@ -735,10 +680,8 @@ export class IDBasedOutlinePass extends Pass {
     }
 
     this.renderTargetIDBuffer.dispose();
+    this.renderTargetIDBuffer.depthTexture?.dispose();
     this.renderTargetIDBufferFiltered.dispose();
-    this.renderTargetTempBuffer.dispose();
-    this.renderTargetEdgeBuffer1.dispose();
-    this.renderTargetEdgeBuffer2.dispose();
     this.idBasedEdgeDetectionPass.dispose();
     this.depthOcclusionPass.dispose();
   }

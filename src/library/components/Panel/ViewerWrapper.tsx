@@ -114,6 +114,8 @@ export function ViewerWrapper({
       <Viewer
         paused={override ? false : paused}
         hardPaused={override ? false : !front}
+        // behind another tab and faded out: nothing shows it, so it gives up its canvas until it comes to the front
+        released={!override && !front && opacity === 0}
         chit={chit}
         w={Math.ceil(w)}
         h={Math.ceil(h)}

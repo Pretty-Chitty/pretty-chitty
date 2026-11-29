@@ -15,9 +15,50 @@ export interface GalleryPeek {
   progress: number;
 }
 
+/** A gallery display's channel that tells its owner every time it is set, before anyone hears of it */
+class GalleryChannel extends EventChannel<undefined | GalleryItemSource> {
+  constructor(private onSet: (source: GalleryItemSource | undefined) => void) {
+    super(undefined);
+  }
+  override get value() {
+    return super.value;
+  }
+  override set value(source: GalleryItemSource | undefined) {
+    if (source === super.value) return;
+    super.value = source;
+    this.onSet(source);
+  }
+}
+
 export class ModalState {
-  public gallerySource = new EventChannel<undefined | GalleryItemSource>(undefined);
-  public inlineGallerySource = new EventChannel<undefined | GalleryItemSource>(undefined);
+  /*
+   * Only one gallery display is ever open: full screen or inline, never both. Opening either closes the other (the
+   * displays animate the hand-over; that overlap is the only time both are seen).
+   *
+   * A full-screen gallery opened over a different inline one (long-press details while a prompt's strip is up)
+   * puts the strip away and brings it back when it closes, unless its owner closed it meanwhile.
+   */
+  private coveredInline?: GalleryItemSource;
+
+  public gallerySource: EventChannel<undefined | GalleryItemSource> = new GalleryChannel((full) => {
+    if (full) {
+      const inline = this.inlineGallerySource.value;
+      if (inline) {
+        if (inline !== full) this.coveredInline = inline;
+        this.inlineGallerySource.value = undefined;
+      }
+    } else if (this.coveredInline) {
+      const back = this.coveredInline;
+      this.coveredInline = undefined;
+      this.inlineGallerySource.value = back;
+    }
+  });
+  public inlineGallerySource: EventChannel<undefined | GalleryItemSource> = new GalleryChannel((inline) => {
+    if (!inline) return;
+    // a strip opening now replaces anything waiting to come back
+    this.coveredInline = undefined;
+    if (this.gallerySource.value) this.gallerySource.value = undefined;
+  });
   public actionLogVisible = new EventChannel<boolean>(false);
   public settingsVisible = new EventChannel<boolean>(false);
   /** Set by the panels: lets the inline gallery drag a chit onto the board (see ExternalDrag). */
@@ -59,24 +100,22 @@ export class ModalState {
   }
 
   /**
-   * The player moved an open gallery to the other display. It keeps its place (`scrollAnchor`), and galleries
-   * opened from now on open the same way.
+   * The player moved an open gallery to the other display (which closes the one it leaves). It keeps its place
+   * (`scrollAnchor`), and galleries opened from now on open the same way.
    */
   switchGallery(source: GalleryItemSource, to: GalleryMode) {
-    // the new display first, so the gallery is never shown nowhere (a swipe up hands over mid-animation)
     if (to === "inline") {
       source.enterFrom = "above";
       this.inlineGallerySource.value = source;
-      if (this.gallerySource.value === source) this.gallerySource.value = undefined;
     } else {
       this.gallerySource.value = source;
-      if (this.inlineGallerySource.value === source) this.inlineGallerySource.value = undefined;
     }
     galleryMode.value = to;
   }
 
-  /** Closes `source` wherever it shows; a gallery that has since replaced it stays */
+  /** Closes `source` wherever it shows (or waits to come back); a gallery that has since replaced it stays */
   closeGallery(source: GalleryItemSource) {
+    if (this.coveredInline === source) this.coveredInline = undefined;
     if (this.gallerySource.value === source) this.gallerySource.value = undefined;
     if (this.inlineGallerySource.value === source) this.inlineGallerySource.value = undefined;
   }

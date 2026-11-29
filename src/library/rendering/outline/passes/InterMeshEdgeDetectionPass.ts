@@ -9,9 +9,11 @@ import {
   RGBAFormat,
   FloatType,
   NearestFilter,
+  NormalBlending,
 } from "three";
 import { Pass } from "../types";
 import { FullScreenQuad } from "../FullScreenQuad";
+import { POST_UV_SCALE, POST_VERTEX } from "../shaders";
 
 export enum EdgeMode {
   SELECTED_ONLY = "selected_only", // Only edges around selected objects (current behavior)
@@ -30,7 +32,9 @@ export class InterMeshEdgeDetectionPass extends Pass {
   private selectedIDs = new Set<number>();
   private lookupTexture: DataTexture;
 
-  clear = true;
+  // Draws the outlines straight over the scene already in its target (premultiplied alpha), rather than into a
+  // buffer of its own that was then composited: one full-panel buffer less.
+  clear = false;
   needsSwap = false;
 
   constructor() {
@@ -120,12 +124,14 @@ export class InterMeshEdgeDetectionPass extends Pass {
         thickness: { value: 4.0 },
         strength: { value: 1.0 },
         stepSize: { value: 1.0 },
+        uvScale: POST_UV_SCALE,
       },
-      vertexShader: `varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-        }`,
+      transparent: true,
+      blending: NormalBlending,
+      premultipliedAlpha: true,
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: POST_VERTEX,
       fragmentShader: `
         uniform sampler2D idTexture;
         uniform sampler2D idDepthTexture;
@@ -135,7 +141,15 @@ export class InterMeshEdgeDetectionPass extends Pass {
         uniform float thickness;
         uniform float strength;
         uniform float stepSize;
+        uniform vec2 uvScale;
         varying vec2 vUv;
+
+        // This panel's corner of the shared ID buffer, in texel centres: a neighbour past the panel's edge reads the
+        // edge texel, as clamp-to-edge did when the buffer was exactly the panel's size.
+        vec2 inPanel(vec2 uv) {
+          vec2 half_texel = 0.5 / texSize;
+          return clamp(uv, half_texel, uvScale - half_texel);
+        }
 
         // Compare two RGB colors (object IDs) with tolerance
         bool colorsMatch(vec3 color1, vec3 color2) {
@@ -204,10 +218,10 @@ export class InterMeshEdgeDetectionPass extends Pass {
           float step = max(1.0, stepSize);
           for (float x = -checkRadius; x <= checkRadius; x += step) {
             for (float y = -checkRadius; y <= checkRadius; y += step) {
-              vec2 sampleUv = vUv + vec2(x, y) * lowResInvSize;
+              vec2 sampleUv = inPanel(vUv + vec2(x, y) * lowResInvSize);
               vec4 neighbor = texture2D(idTexture, sampleUv);
 
-              vec2 sampleUv2 = vUv + vec2(x*2.0, y*2.0) * lowResInvSize;
+              vec2 sampleUv2 = inPanel(vUv + vec2(x*2.0, y*2.0) * lowResInvSize);
               vec4 neighbor2 = texture2D(idTexture, sampleUv2);
 
               // Edge detection: neighbor is different if colors don't match

@@ -15,7 +15,7 @@ import {
 } from "three";
 import { Pass } from "./types";
 import { FullScreenQuad } from "./FullScreenQuad";
-import { OutputShader } from "./shaders";
+import { OutputShader, withPostUv } from "./shaders";
 
 export class OutputPass extends Pass {
   public uniforms: Record<string, IUniform>;
@@ -28,7 +28,7 @@ export class OutputPass extends Pass {
   constructor() {
     super();
 
-    this.uniforms = UniformsUtils.clone(OutputShader.uniforms);
+    this.uniforms = withPostUv(UniformsUtils.clone(OutputShader.uniforms));
 
     this.material = new RawShaderMaterial({
       name: OutputShader.name,

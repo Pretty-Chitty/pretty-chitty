@@ -24,8 +24,11 @@ export default function PersistentCanvas({
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (canvas && (prevSizeRef.current.width !== width || prevSizeRef.current.height !== height)) {
-      // Only capture if we had a previous size (not first render)
-      if (prevSizeRef.current.width > 0 && prevSizeRef.current.height > 0) {
+      // Only capture if we had a previous size (not first render), and not when a hidden viewer gives up its canvas
+      // (shrinks to 1x1) or takes it back: nothing would show the snapshot, and it would hold a decoded copy of the
+      // whole panel until the viewer next draws.
+      const real = (s: { width: number; height: number }) => s.width > 1 && s.height > 1;
+      if (real(prevSizeRef.current) && real({ width, height })) {
         try {
           setSnapshotDataUrl(canvas.toDataURL());
         } catch (e) {

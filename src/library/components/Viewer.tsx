@@ -30,6 +30,7 @@ export default function Viewer({
   zoomCallback,
   refContainer = null,
   enableGestures = true,
+  released = false,
 }: {
   chit: Chit;
   wireframes?: boolean;
@@ -42,6 +43,12 @@ export default function Viewer({
   zoomCallback?: (newZoom: number, oldZoom: number) => void;
   refContainer?: React.RefObject<HTMLElement> | null;
   enableGestures?: boolean;
+  /**
+   * Nothing shows this viewer (a tab behind another, faded out): its canvas shrinks to 1x1, giving back a
+   * panel-sized backing store, and it leaves the renderer's sizing. Only while hardPaused, which already stops it
+   * drawing; it draws again when it comes back, before its tab fades in.
+   */
+  released?: boolean;
 }) {
   const loadingState = useLoadingState();
   const playerId = usePlayerId();
@@ -126,6 +133,11 @@ export default function Viewer({
       setChitRenderInstance(newInstance);
     }
   }, [actualRef, playerId, animationSpeedMultiplier, chit, chitRenderInstance, R, modalState]);
+
+  // a released viewer stops holding the shared renderer (and its post-processing targets) at its size
+  useEffect(() => {
+    if (released && hardPaused) rendererWrapper.unregisterViewerSize(id);
+  }, [released, hardPaused, rendererWrapper, id]);
 
   // make sure "wireframes" gets set correctly on the render instance
   useEffect(() => {
@@ -297,6 +309,8 @@ export default function Viewer({
           chitRenderInstance.handleLongClick(x, y, isMouse ? 3 : 6, isMouse ? 1.5 : 3);
         },
         onPanStart: (x, y, isMouse) => {
+          // a drag that never finished (its end threw) must not carry on into this gesture
+          dragHandler = undefined;
           if (pinchEndedRecently) {
             cancelled = true;
             return;
@@ -348,8 +362,9 @@ export default function Viewer({
             return;
           }
           if (dragHandler) {
-            dragHandler.finishDrag();
+            const drag = dragHandler;
             dragHandler = undefined;
+            drag.finishDrag();
           }
         },
         onPinchStart: () => {
@@ -409,8 +424,8 @@ export default function Viewer({
 
   return (
     <PersistentCanvas
-      width={w * rendererWrapper.pixelRatio}
-      height={h * rendererWrapper.pixelRatio}
+      width={released && hardPaused ? 1 : w * rendererWrapper.pixelRatio}
+      height={released && hardPaused ? 1 : h * rendererWrapper.pixelRatio}
       displayWidth={w}
       displayHeight={h}
       canvasRef={myRefContainer}

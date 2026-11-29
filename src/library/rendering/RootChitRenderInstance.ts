@@ -405,6 +405,13 @@ export class RootChitRenderInstance extends ChitRenderInstance implements Textur
   public handleClick(x: number, y: number, distance: number, precision: number) {
     const chits = this.findEligibleRenderInstances((c) => !!c.onClick, x, y, distance, precision);
 
+    if (chits.length === 0) {
+      // a tap on the board itself puts the inline strip away, as a swipe down on it does
+      const inline = this.modalState?.inlineGallerySource.value;
+      if (inline) this.modalState!.closeGallery(inline);
+      return;
+    }
+
     if (chits.length > 0) {
       if (this.modalState && chits.length >= 2) {
         const items = chitsToGalleryItems(chits);

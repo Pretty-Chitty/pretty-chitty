@@ -70,7 +70,7 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
     this.cameraManager.setupFogAndClipping(config.w);
     this.cameraManager.updateCameraPosition(0);
 
-    this.pan(0, true);
+    this.panBy(0, true);
     this.applyPendingAnchor();
   }
 
@@ -95,13 +95,15 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
     const built = this.items.find((b) => b.id === anchor.id);
     if (!built) return;
     this.pendingAnchor = undefined;
+    this.keepPlace(false); // the offset below must be in the current item step
     const step = itemWidth + itemSpacing;
     const index = Math.round(built.getIndex());
     const first = anchor.align === "center" ? index - Math.floor((Math.min(itemsPerPage, this.items.length) - 1) / 2) : index;
     const min = -(this.items.length - Math.min(this.items.length, itemsPerPage)) * step;
     const target = Math.max(min, Math.min(0, -first * step));
-    this.pan(target - this.animationController.getOffsetX(), false);
-    this.pan(0, true);
+    this.panBy(target - this.animationController.getOffsetX(), false);
+    this.panBy(0, true);
+    this.appliedAnchor = anchor;
   }
 
   /** The first item on screen once the pan settles: where the player is, to carry to another gallery */
@@ -203,6 +205,8 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
   scrollToItem(matches: (item: GalleryItem) => boolean) {
     const built = this.findItem(matches);
     if (!built) return;
+    this.keepPlace(false); // the offset below must be in the current item step
+    this.appliedAnchor = undefined; // scrolled somewhere else on purpose
     const { itemsPerPage, itemSpacing } = this.layoutManager.getStageDimensions();
     const { w: itemWidth } = this.layoutManager.getItemDimensions();
     const step = itemWidth + itemSpacing;
@@ -210,7 +214,7 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
     const index = Math.round(built.getIndex());
     if (index >= firstVisible && index <= firstVisible + itemsPerPage - 1) return;
     const target = -(index - Math.floor((itemsPerPage - 1) / 2)) * step;
-    this.pan(target - this.animationController.getOffsetX(), true);
+    this.panBy(target - this.animationController.getOffsetX(), true);
   }
 
   render(): boolean {
@@ -227,11 +231,22 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
       }
     };
     syncSummaryHeight();
+    let relaidOut = false;
     while (this.layoutManager.dirty) {
       changed = true;
+      relaidOut = true;
       this.items.forEach((item) => item.layoutDirty());
       this.layoutManager.dirty = false;
       syncSummaryHeight();
+    }
+    if (relaidOut) {
+      const anchor = this.appliedAnchor;
+      if (anchor && this.items.some((b) => b.id === anchor.id)) {
+        this.pendingAnchor = anchor;
+        this.applyPendingAnchor();
+      } else {
+        this.keepPlace(true);
+      }
     }
 
     changed = this.animationController.update() || changed;
@@ -249,7 +264,44 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
     return changed;
   }
 
+  /**
+   * The anchor the gallery opened on, while the player has not scrolled since: once the layout settles (summaries
+   * measured, items resized, a different number per page) it is placed again, so the card a swipe up started on
+   * ends up centred in the final layout, not wherever the first one put it.
+   */
+  private appliedAnchor?: GalleryScrollAnchor;
+
+  /** The item step the pan offset was last measured in (0 until a layout is known) */
+  private placeStep = 0;
+
+  /**
+   * The pan offset is in pixels, but the place it stands for is an item: when the items change size (a full-screen
+   * gallery measures its summaries a frame or two after opening and shrinks its items to fit them), move the offset
+   * to the same item, and keep it inside the new range. Without this an item opened partway along (a swipe up
+   * from the strip, centred on the card it started on) ended up past the end, the gallery scrolled off its last
+   * item. `reclamp` also pulls it inside the range when only the number per page changed.
+   */
+  private keepPlace(reclamp: boolean) {
+    const { itemsPerPage, itemSpacing } = this.layoutManager.getStageDimensions();
+    const { w: itemWidth } = this.layoutManager.getItemDimensions();
+    const step = itemWidth + itemSpacing;
+    if (!(step > 0)) return;
+    const rescale = this.placeStep > 0 && step !== this.placeStep;
+    if ((rescale || reclamp) && this.items.length > 0) {
+      const min = -(this.items.length - Math.min(this.items.length, itemsPerPage)) * step;
+      this.animationController.rescale(rescale ? step / this.placeStep : 1, min, 0, this.items);
+    }
+    this.placeStep = step;
+  }
+
+  /** A pan by the player (drag, fling, wheel, a tap that stops a scroll): from now on the gallery stays where they put it */
   pan(deltaX: number, animate = false) {
+    this.appliedAnchor = undefined;
+    this.panBy(deltaX, animate);
+  }
+
+  private panBy(deltaX: number, animate = false) {
+    this.keepPlace(false);
     const { w } = this.layoutManager.getDimensions();
     const { itemsPerPage, itemSpacing } = this.layoutManager.getStageDimensions();
     const { w: itemWidth } = this.layoutManager.getItemDimensions();
@@ -341,7 +393,8 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
     // gallery swapped in while the last one was still easing keeps that one's scroll offset, and its items sit off
     // the front stage.
     if (newItems.length > 0 || itemsToDelete.length > 0 || this.items.length !== prevItemCount) {
-      this.pan(0, true);
+      this.appliedAnchor = undefined; // a different set of items: the opening card no longer says where to be
+      this.panBy(0, true);
     }
     this.applyPendingAnchor();
   }

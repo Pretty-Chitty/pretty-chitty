@@ -29,7 +29,19 @@ type Coord = {
 
 let _NOTHING_CANVAS: HTMLCanvasElement | undefined;
 export class CanvasStack implements IUpdatingCanvas {
-  public canvas: HTMLCanvasElement | undefined;
+  private _canvas: HTMLCanvasElement | undefined;
+
+  // Once a face's texture is on the GPU its 2D canvas (and the canvases of its mip chain) only duplicate it: a
+  // second full copy of every face, the largest share of a game's memory on a phone. So after each upload the
+  // canvases shrink to 1x1 ("released"), and anything that needs the pixels again — a redraw, a font arriving, a
+  // context restore, a DOM view reading `canvas` — draws the face afresh first.
+  private _released = false;
+
+  /** The face's canvas, drawn (redrawn first if it was released after its upload). */
+  get canvas(): HTMLCanvasElement | undefined {
+    if (this._released) this.render();
+    return this._canvas;
+  }
   private context: CanvasRenderingContext2D | undefined;
   private _texture?: Texture;
   private cbs: Array<() => void> = [];
@@ -82,6 +94,7 @@ export class CanvasStack implements IUpdatingCanvas {
     if (!this.context) {
       return;
     }
+    this._restoreCanvases();
 
     this._outlets = {};
     this._fontsUsed.clear();
@@ -101,8 +114,8 @@ export class CanvasStack implements IUpdatingCanvas {
 
   dispose() {
     this.cbs = [];
-    this.canvas!.title = `Disposed, mat ${this._material?.uuid} texture ${this._texture?.uuid}`;
-    this.canvas = undefined;
+    this._canvas!.title = `Disposed, mat ${this._material?.uuid} texture ${this._texture?.uuid}`;
+    this._canvas = undefined;
     this.context = undefined;
     this._mipCanvases = [];
     this._mipContexts = [];
@@ -125,11 +138,11 @@ export class CanvasStack implements IUpdatingCanvas {
     public operation: CanvasOperation,
     private _mipLevelsOverride?: number,
   ) {
-    this.canvas = document.createElement("canvas");
-    this.canvas.width = width;
-    this.canvas.height = height;
+    this._canvas = document.createElement("canvas");
+    this._canvas.width = width;
+    this._canvas.height = height;
 
-    const context = this.canvas.getContext("2d");
+    const context = this._canvas.getContext("2d");
     if (context === null) {
       throw "Invalid Context";
     }
@@ -296,6 +309,7 @@ export class CanvasStack implements IUpdatingCanvas {
   };
 
   private _buildMips() {
+    if (this._released) this.render(); // the chain is drawn from the base: draw it first
     this._initMipCanvases();
     // the base was drawn in a fallback font that has loaded since: redraw it (and these mips) in the real one,
     // or the chain would hold two different layouts
@@ -313,10 +327,43 @@ export class CanvasStack implements IUpdatingCanvas {
       texture.generateMipmaps = false;
       // mipmaps[i] is uploaded as WebGL level i. Level 0 must be the base
       // canvas; levels 1..N are the custom-rendered smaller canvases.
-      texture.mipmaps = [this.canvas!, ...this._mipCanvases];
+      texture.mipmaps = [this._canvas!, ...this._mipCanvases];
     } else {
       texture.generateMipmaps = true;
       texture.mipmaps = [];
+    }
+  }
+
+  /** Give the canvases back their sizes after a release (blank: the caller draws them). */
+  private _restoreCanvases() {
+    if (!this._released || !this._canvas) return;
+    this._released = false;
+    this._canvas.width = this.width;
+    this._canvas.height = this.height;
+    let w = this.width;
+    let h = this.height;
+    for (const c of this._mipCanvases) {
+      w = Math.max(1, Math.floor(w / 2));
+      h = Math.max(1, Math.floor(h / 2));
+      c.width = w;
+      c.height = h;
+    }
+  }
+
+  /**
+   * Called by three.js once the texture is uploaded: shrink the canvases. Not while the custom mip chain is still
+   * to be built (it draws from the base canvas) or a font redraw is pending (it would redraw anyway).
+   */
+  private _release() {
+    if (this._released || !this._canvas || !this._texture) return;
+    if (this.mipMaps > 0 && this._mipCanvases.length === 0) return;
+    if (CanvasStack._pendingMips.has(this) || CanvasStack._pendingFontRedraws.has(this)) return;
+    this._released = true;
+    this._canvas.width = 1;
+    this._canvas.height = 1;
+    for (const c of this._mipCanvases) {
+      c.width = 1;
+      c.height = 1;
     }
   }
 
@@ -357,7 +404,7 @@ export class CanvasStack implements IUpdatingCanvas {
         ctx.restore();
       } else {
         // Complete the chain by box-filtering down from the previous level.
-        const prev = i === 0 ? this.canvas! : this._mipCanvases[i - 1];
+        const prev = i === 0 ? this._canvas! : this._mipCanvases[i - 1];
         ctx.clearRect(0, 0, c.width, c.height);
         ctx.drawImage(prev, 0, 0, c.width, c.height);
       }
@@ -381,6 +428,7 @@ export class CanvasStack implements IUpdatingCanvas {
     wrapper.onDirty(() => {
       for (const stack of CanvasStack._liveStacks) {
         if (stack._texture) {
+          if (stack._released) stack.render(); // the upload reads the canvases: draw them again first
           stack._texture.needsUpdate = true;
         }
       }
@@ -403,18 +451,19 @@ export class CanvasStack implements IUpdatingCanvas {
   }
 
   get texture(): Texture {
-    if (!this.canvas) {
+    if (!this._canvas) {
       throw new Error("CanvasStack has been disposed");
     }
 
     if (!this._texture) {
       // Rebuilt after the disposer reclaimed it: the disposer also dropped the stack from the live set, so a font
       // that arrived meanwhile never redrew it. Redraw now, and rejoin the live set for later fonts and context loss.
-      if (this._fontsArrived()) this.render();
+      // A released canvas is redrawn too: the new texture uploads from it.
+      if (this._fontsArrived() || this._released) this.render();
       CanvasStack._liveStacks.add(this);
       const wrapper = getWebGlRendererInstance();
       this._texture = new Texture(
-        this.canvas,
+        this._canvas,
         UVMapping,
         ClampToEdgeWrapping,
         ClampToEdgeWrapping,
@@ -425,6 +474,7 @@ export class CanvasStack implements IUpdatingCanvas {
       this._texture.anisotropy = wrapper?.maxAnisotropy ?? 1;
       this._texture.needsUpdate = true;
       this._texture.colorSpace = SRGBColorSpace;
+      this._texture.onUpdate = () => this._release();
 
       CanvasStack.disposer.register(this._texture.uuid, this);
     }

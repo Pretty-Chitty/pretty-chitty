@@ -81,21 +81,26 @@ export function MultiPanel({
 
   const effectiveTabHeight = rootRenders.length > 1 ? TAB_HEIGHT : 0;
 
+  /** The player picked a panel to look at: skip any playback catch-up to the latest state and hold it there */
+  const jumpToPlayerChoice = useCallback(() => {
+    if (live) {
+      setTargetClock(maxClock.clock);
+    }
+    if (!prompt) {
+      setIgnoreChangesBefore(Date.now() + PANEL_ADJUST_IGNORE_DURATION);
+    }
+    timeState.killAnimations();
+  }, [prompt, live, maxClock, setTargetClock, timeState]);
+
   const manuallyChangeSelectedIndex = useCallback(
     (index: number) => {
       if (index !== selectedIndex) {
         setSelectedIndex(index);
-        if (live) {
-          setTargetClock(maxClock.clock);
-        }
-        if (!prompt) {
-          setIgnoreChangesBefore(Date.now() + PANEL_ADJUST_IGNORE_DURATION);
-        }
-        timeState.killAnimations();
+        jumpToPlayerChoice();
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [prompt, selectedIndex, setSelectedIndex, live, maxClock, setTargetClock, chitIdsString],
+    [selectedIndex, setSelectedIndex, jumpToPlayerChoice, chitIdsString],
   );
 
   useEffect(() => {
@@ -112,7 +117,10 @@ export function MultiPanel({
     if (isFocusedPanel) {
       const focusedPanelIndex = chits.findIndex((c) => c === focusedPanel);
       if (focusedPanelIndex >= 0) {
+        // Zooming into a panel is choosing it, like clicking its tab. The index usually already matches
+        // (it starts at the focused panel), so the jump has to happen here rather than through the tab change
         manuallyChangeSelectedIndex(focusedPanelIndex);
+        jumpToPlayerChoice();
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

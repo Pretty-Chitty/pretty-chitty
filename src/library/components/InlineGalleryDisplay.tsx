@@ -22,6 +22,7 @@ export function InlineGalleryDisplay() {
   // a gallery that came down from full screen drops into the strip; anything else rises into it
   const [enterFrom, setEnterFrom] = useState<"above" | "below">("below");
   const [inlineSource] = useEventChannelState(modalState.inlineGallerySource);
+  const [fullSource] = useEventChannelState(modalState.gallerySource);
   const inlineGallerySize = inlineSource ? (inlineSource.inlineGallerySize ?? DEFAULT_INLINE_GALLERY_SIZE) : 0;
   const [displaySize, setDisplaySize] = useState(0);
   // A closed source that opted in to holdOnCloseMs leaves its items and height up for a while,
@@ -74,7 +75,8 @@ export function InlineGalleryDisplay() {
     }
     const last = lastSource.current;
     lastSource.current = undefined;
-    if (last && last.holdMs > 0) {
+    // (never under a full-screen gallery: only one display shows at a time)
+    if (last && last.holdMs > 0 && !modalState.gallerySource.value) {
       setHeldSize(last.size);
       const to = setTimeout(() => {
         setHeldSize(undefined);
@@ -83,16 +85,16 @@ export function InlineGalleryDisplay() {
       return () => clearTimeout(to);
     }
     setItems(undefined);
-  }, [inlineSource, setItems, inlineGallerySize]);
+  }, [inlineSource, setItems, inlineGallerySize, modalState]);
 
   // The hold only bridges a wait for the next prompt: a prompt showing with no inline gallery
-  // (or the gallery toggled shut on the same prompt) ends it at once.
+  // (or the gallery toggled shut on the same prompt) ends it at once, and so does a full-screen gallery opening.
   useEffect(() => {
-    if (prompt && !inlineSource) {
+    if ((prompt || fullSource) && !inlineSource) {
       setHeldSize(undefined);
       setItems(undefined);
     }
-  }, [prompt, inlineSource, setItems]);
+  }, [prompt, fullSource, inlineSource, setItems]);
 
   useEffect(() => {
     if (items && items.length > 0 && shownSize > 0) {

@@ -1,6 +1,7 @@
 import { Box } from "@mui/material";
 import React, { useEffect, useRef, useState } from "react";
 import Hammer from "@egjs/hammerjs";
+import { createGestureManager } from "../../utilities/gestureManager";
 import { Scene } from "three";
 import { addWheelListener, removeWheelListener } from "wheel";
 import { useWebGlRenderer } from "../../hooks/useWebGlRenderer";
@@ -256,7 +257,7 @@ export function GalleryViewer({
     const el = refContainer.current;
     if (!el) return;
 
-    const hammer = new Hammer.Manager(el);
+    const hammer = createGestureManager(el);
     // The inline strip also takes upward drags: a draggable item pulled up goes onto the board.
     const dragsOut = kind === "inline";
     // The full gallery takes vertical drags too: they scroll the summaries when those are longer than their space.
@@ -410,55 +411,70 @@ export function GalleryViewer({
       ev.preventDefault();
     });
 
-    hammer.on("pancancel", () => {
-      if (mode === "dismiss" || mode === "expand") resetDismissOffset(el, true);
-      if (mode === "dismiss" || mode === "expand") progressRef.current?.(mode === "dismiss" ? "down" : "up", undefined, false);
-      drag?.cancel();
-      drag = undefined;
+    // Hands over the gesture's state, clearing it first: nothing a handler throws can leave a gesture half-finished
+    const takeGesture = () => {
+      const gesture = { mode, drag };
       mode = "undecided";
+      drag = undefined;
+      lastX = undefined;
       lastY = undefined;
+      return gesture;
+    };
+    // Puts everything back as it was before the gesture
+    const cancelGesture = () => {
+      const { mode: was, drag: dragging } = takeGesture();
+      lastVelocityX = 0;
+      if (was === "dismiss" || was === "expand") {
+        resetDismissOffset(el, true);
+        progressRef.current?.(was === "dismiss" ? "down" : "up", undefined, false);
+      }
+      if (was === "scroll") galleryController.pan(0, true);
+      dragging?.cancel();
+    };
+
+    hammer.on("pancancel", cancelGesture);
+    // a gesture that never ended (its lift was lost) is cancelled before the next one starts
+    hammer.on("panstart", () => {
+      if (mode !== "undecided" || drag) cancelGesture();
     });
 
     hammer.on("panend", (ev) => {
-      if (mode === "dismiss" || mode === "expand") {
-        const down = mode === "dismiss";
+      const { mode: was, drag: dragging } = takeGesture();
+      if (was === "dismiss" || was === "expand") {
+        const down = was === "dismiss";
         const act = down ? swipeDown : onSwipeUp;
         // distance and speed in the swipe's direction
         const sign = down ? 1 : -1;
-        mode = "undecided";
         const far = ev.deltaY * sign > Math.max(DISMISS_MIN_DISTANCE, Math.min(DISMISS_DISTANCE, el.clientHeight * 0.2));
         const flung = ev.deltaY * sign > DISMISS_FLING_MIN_DISTANCE && ev.velocityY * sign > DISMISS_FLING_VELOCITY;
         const committed = (far || flung) && !!act;
-        if (committed) {
-          noteAnchor(startItem);
-          // a swipe down carries on off the bottom
-          if (down) {
-            el.style.transition = "transform 200ms ease-in, opacity 200ms ease-in";
-            el.style.transform = `translateY(${el.clientHeight}px)`;
-            el.style.opacity = "0";
+        try {
+          if (committed) {
+            noteAnchor(startItem);
+            // a swipe down carries on off the bottom
+            if (down) {
+              el.style.transition = "transform 200ms ease-in, opacity 200ms ease-in";
+              el.style.transform = `translateY(${el.clientHeight}px)`;
+              el.style.opacity = "0";
+            }
+            act!();
+          } else {
+            resetDismissOffset(el, true);
           }
-          act!();
-        } else {
-          resetDismissOffset(el, true);
+        } finally {
+          // always: the other gallery following the finger (see onSwipeProgress) must settle either way
+          progressRef.current?.(down ? "down" : "up", undefined, committed);
         }
-        progressRef.current?.(down ? "down" : "up", undefined, committed);
         return;
       }
-      if (mode === "drag") {
-        drag?.end();
-        drag = undefined;
-        mode = "undecided";
+      if (was === "drag") {
+        dragging?.end();
         return;
       }
-      if (mode === "summaries") {
-        mode = "undecided";
-        lastY = undefined;
-        return;
-      }
-      mode = "undecided";
-      lastX = undefined;
-      galleryController.pan(lastVelocityX * VELOCITY_MULTIPLIER, true);
+      if (was === "summaries") return;
+      const velocity = lastVelocityX;
       lastVelocityX = 0;
+      galleryController.pan(velocity * VELOCITY_MULTIPLIER, true);
       noteAnchor();
     });
 

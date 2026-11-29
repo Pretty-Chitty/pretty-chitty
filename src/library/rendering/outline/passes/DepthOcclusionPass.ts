@@ -1,6 +1,7 @@
 import { ShaderMaterial, WebGLRenderer, WebGLRenderTarget } from "three";
 import { Pass } from "../types";
 import { FullScreenQuad } from "../FullScreenQuad";
+import { POST_UV_SCALE, POST_VERTEX } from "../shaders";
 
 /**
  * DepthOcclusionPass - Filters input buffer based on depth comparison
@@ -52,15 +53,9 @@ export class DepthOcclusionPass extends Pass {
         idDepthTexture: { value: null },
         sceneDepthTexture: { value: null },
         depthTolerance: { value: 0.001 },
+        uvScale: POST_UV_SCALE,
       },
-      vertexShader: `
-        varying vec2 vUv;
-
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: POST_VERTEX,
       fragmentShader: `
         uniform sampler2D inputTexture;
         uniform sampler2D idDepthTexture;

@@ -1,4 +1,26 @@
-import type { IUniform } from "three";
+import { Vector2, type IUniform } from "three";
+
+/**
+ * The post-processing targets are shared by every panel: they are sized to the largest panel drawn and each panel
+ * renders into their bottom-left corner. Full-screen passes read that corner by scaling their uv by this (the
+ * panel's size over the targets' size); the composer sets it before each panel's passes. Every full-screen
+ * material holds this same uniform object, so one assignment reaches all of them.
+ */
+export const POST_UV_SCALE: IUniform<Vector2> = { value: new Vector2(1, 1) };
+
+/** The uniforms with the shared uv scale added (after any UniformsUtils.clone, which would copy it). */
+export function withPostUv<T extends Record<string, IUniform>>(uniforms: T): T & { uvScale: IUniform<Vector2> } {
+  return Object.assign(uniforms, { uvScale: POST_UV_SCALE });
+}
+
+/** The vertex shader every full-screen pass uses: the quad's uv, scaled to the panel's corner of the targets. */
+export const POST_VERTEX = `
+  uniform vec2 uvScale;
+  varying vec2 vUv;
+  void main() {
+    vUv = uv * uvScale;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }`;
 
 export const CopyShader = {
   uniforms: {
@@ -6,13 +28,7 @@ export const CopyShader = {
     opacity: { value: 1.0 },
   } as Record<string, IUniform>,
 
-  vertexShader: [
-    "varying vec2 vUv;",
-    "void main() {",
-    "vUv = uv;",
-    "gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );",
-    "}",
-  ].join("\n"),
+  vertexShader: POST_VERTEX,
 
   fragmentShader: [
     "uniform float opacity;",
@@ -41,12 +57,13 @@ export const OutputShader = {
 
 		attribute vec3 position;
 		attribute vec2 uv;
+		uniform vec2 uvScale;
 
 		varying vec2 vUv;
 
 		void main() {
 
-			vUv = uv;
+			vUv = uv * uvScale;
 			gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
 
 		}`,

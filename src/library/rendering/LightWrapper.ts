@@ -5,14 +5,33 @@ import {
   DirectionalLight,
   Group,
   Mesh,
+  NearestFilter,
   PlaneGeometry,
   ShadowMaterial,
   Vector2,
   Vector3,
+  WebGLRenderTarget,
 } from "three";
 import { LightSpec } from "./LightSpec";
 
+const SHADOW_MAP_SIZE = 1024;
+
 export class LightWrapper {
+  // Every panel has its own lights, and three.js gives each shadow-casting light its own map (a 1024² colour target
+  // plus its depth buffer, ~8 MB). A panel re-renders its lights' shadow maps every time it draws, and panels draw
+  // one after another, so lights at the same index in every panel share one map: two maps however many panels.
+  private static sharedShadowMaps: WebGLRenderTarget[] = [];
+  private static sharedShadowMap(index: number): WebGLRenderTarget {
+    let map = LightWrapper.sharedShadowMaps[index];
+    if (!map) {
+      // as three.js's WebGLShadowMap builds one for a non-VSM shadow
+      map = new WebGLRenderTarget(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, { minFilter: NearestFilter, magFilter: NearestFilter });
+      map.texture.name = `LightWrapper.sharedShadowMap.${index}`;
+      LightWrapper.sharedShadowMaps[index] = map;
+    }
+    return map;
+  }
+
   private bbox = new Box3();
   private lightSpec = new LightSpec();
   public group = new Group();
@@ -53,7 +72,10 @@ export class LightWrapper {
 
   destroy() {
     this.ambient.dispose();
-    this.directionalLights.forEach((light) => light.dispose());
+    this.directionalLights.forEach((light) => {
+      light.shadow.map = null; // shared with the other panels' lights: leave it to them
+      light.dispose();
+    });
   }
 
   adjust(bbox: Box3) {
@@ -76,7 +98,8 @@ export class LightWrapper {
         l.shadow.camera.bottom = -0.1;
         // the camera is fitted to the whole panel, so a board-sized panel needs more than the default 512 texels for
         // a piece's shadow to read
-        l.shadow.mapSize.set(1024, 1024);
+        l.shadow.mapSize.set(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE);
+        l.shadow.map = LightWrapper.sharedShadowMap(index);
         this.group.add(l);
       }
 

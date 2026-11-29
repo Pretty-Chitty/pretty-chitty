@@ -1,7 +1,7 @@
 import { ShaderMaterial, UniformsUtils, WebGLRenderer, WebGLRenderTarget, IUniform } from "three";
 import { Pass } from "./types";
 import { FullScreenQuad } from "./FullScreenQuad";
-import { CopyShader } from "./shaders";
+import { CopyShader, withPostUv } from "./shaders";
 
 export class ShaderPass extends Pass {
   private textureID: string;
@@ -17,7 +17,7 @@ export class ShaderPass extends Pass {
       this.uniforms = shader.uniforms as Record<string, IUniform>;
       this.material = shader;
     } else if (shader) {
-      this.uniforms = UniformsUtils.clone(shader.uniforms);
+      this.uniforms = withPostUv(UniformsUtils.clone(shader.uniforms));
       this.material = new ShaderMaterial({
         defines: Object.assign({}, (shader as any).defines),
         uniforms: this.uniforms,
