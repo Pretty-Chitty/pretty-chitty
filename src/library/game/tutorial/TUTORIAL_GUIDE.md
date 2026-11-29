@@ -200,8 +200,8 @@ demo's `market-button`, `gallery-tour` and `buy` steps use all of it.
   | Target | What it is |
   |---|---|
   | `button:<Label>` | the show/hide toggle in the bottom bar (a `ToggleGalleryButton`, e.g. `button:Hand`) |
-  | `gallery:toFullscreen` | the inline gallery's "full screen" button |
-  | `gallery:toInline` | the full-screen gallery's "back to inline" button |
+  | `gallery:toFullscreen` | the inline gallery's "full screen" button (a swipe up or long press on the strip counts too) |
+  | `gallery:toInline` | the full-screen gallery's "back to inline" button (a swipe down on it counts too) |
   | `gallery:modeButton` | whichever of those two is showing |
   | `gallery:inline` / `gallery:fullscreen` | the gallery itself, to ring the whole strip or screen |
   | `gallery:context` | the small context gallery in the prompt bar |

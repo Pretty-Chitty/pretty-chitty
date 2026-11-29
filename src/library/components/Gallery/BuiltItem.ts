@@ -174,6 +174,7 @@ export class BuiltItem {
   }
 
   remove(whenDone: () => void) {
+    this.enterSign = 1;
     if (this.removing) {
       whenDone();
       return;
@@ -200,6 +201,9 @@ export class BuiltItem {
       .start();
   }
 
+  /** Which way the item comes in: 1 rises from below, -1 drops from above. Leaving it always sinks below. */
+  public enterSign = 1;
+
   private enter() {
     this.enterLeaveTween = new Tween({ y: this.enteredAmount })
       .to({ y: 1 }, this.animationController.enterTweenDuration)
@@ -211,6 +215,7 @@ export class BuiltItem {
       .onComplete(() => {
         this.enterLeaveTween = undefined;
         this.enteredAmount = 1;
+        this.enterSign = 1;
         this.dirty = true;
       })
       .start();
@@ -263,7 +268,7 @@ export class BuiltItem {
     const summaryViewport = this.layoutManager.getSummaryViewportHeight();
 
     this.group.position.y =
-      (1 - this.enteredAmount) * -h + summaryViewport / 2 + (summaryViewport > 0 ? this.theme.spacing / 2 : 0);
+      (1 - this.enteredAmount) * -h * this.enterSign + summaryViewport / 2 + (summaryViewport > 0 ? this.theme.spacing / 2 : 0);
 
     this.group.position.x = targetX;
 

@@ -32,6 +32,7 @@ import { GalleryItemChitChildrenSource } from "../../game/GalleryItemChitChildre
 import { GalleryItemRawSource } from "../../game/GalleryItemRawSource";
 import { chitsToGalleryItems } from "../../utilities/GalleryItemConversion";
 import { RegisteredGallery } from "../Gallery/registry";
+import { DEFAULT_INLINE_GALLERY_SIZE, galleryMode } from "../../game/GalleryMode";
 
 type DrawnFocus = {
   /** One union box, or one per chit with `separate` */
@@ -324,8 +325,13 @@ function InnerOverlay() {
       if (name) controller.usedUi(name);
     };
     document.addEventListener("click", onClick, true);
-    return () => document.removeEventListener("click", onClick, true);
-  }, [controller]);
+    // a gesture that does what a control does (a swipe that switches a gallery) counts as that control
+    const offUiUse = modalState.onUiUse((name) => controller.usedUi(name));
+    return () => {
+      document.removeEventListener("click", onClick, true);
+      offUiUse();
+    };
+  }, [controller, modalState]);
 
   // Keyboard: → next step (or, while a step waits for the player, makes its move for them), ← previous
   // step, Space play/pause. Otherwise the same as the box's buttons. Before the start, → or Enter starts.
@@ -1089,8 +1095,6 @@ function InnerOverlay() {
 
 // ---- galleries ---------------------------------------------------------------------------------
 
-const DEFAULT_INLINE_GALLERY_SIZE = 125;
-
 function describeSource(source: GalleryItemSource, mode: "inline" | "fullscreen"): TutorialGalleryState {
   const backing = source.backingObject;
   return {
@@ -1107,13 +1111,9 @@ function describeGalleries(modal: ModalState): TutorialGalleryState[] {
   return result;
 }
 
-/** The inline/full-screen choice the gallery buttons remember */
+/** The inline/full-screen choice the player last made (it carries from one gallery to the next) */
 function preferredGalleryMode(): "inline" | "fullscreen" {
-  try {
-    return window.localStorage.getItem("galleryFullScreen") === '"modal"' ? "fullscreen" : "inline";
-  } catch {
-    return "inline";
-  }
+  return galleryMode.value;
 }
 
 /**

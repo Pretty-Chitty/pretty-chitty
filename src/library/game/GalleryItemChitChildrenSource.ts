@@ -3,19 +3,25 @@ import { chitsToGalleryItems } from "../utilities/GalleryItemConversion";
 import { Chit } from "./Chit";
 
 export class GalleryItemChitChildrenSource implements GalleryItemSource {
-  private unSub: () => void;
+  /** Listening to the container while some display shows this source */
+  private unSub?: () => void;
 
   public inlineGallerySize?: number | undefined = undefined;
   public inlineHoldOnCloseMs?: number | undefined = undefined;
 
-  constructor(public backingObject: Chit) {
-    this.unSub = backingObject.onChange("deserialized", () => {
-      this.cbs.forEach((cb) => cb());
-    });
+  constructor(public backingObject: Chit) {}
+
+  /**
+   * A display stopped showing this source. The same source can move straight to the other display (inline to
+   * full screen), and the two may swap in either order, so this only stops listening once no display is left.
+   */
+  close() {
+    if (this.cbs.length === 0) this.stopListening();
   }
 
-  close() {
-    this.unSub();
+  private stopListening() {
+    this.unSub?.();
+    this.unSub = undefined;
   }
 
   get items(): GalleryItem[] {
@@ -35,8 +41,12 @@ export class GalleryItemChitChildrenSource implements GalleryItemSource {
   private cbs: (() => void)[] = [];
   registerUpdateHandler(cb: () => void): () => void {
     this.cbs.push(cb);
+    this.unSub ??= this.backingObject.onChange("deserialized", () => {
+      this.cbs.forEach((cb) => cb());
+    });
     return () => {
       this.cbs = this.cbs.filter((c) => c !== cb);
+      if (this.cbs.length === 0) this.stopListening();
     };
   }
 }

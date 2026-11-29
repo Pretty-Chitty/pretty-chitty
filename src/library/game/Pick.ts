@@ -1,5 +1,6 @@
 import { Chit } from "./Chit";
 import { GalleryItemChitChildrenSource } from "./GalleryItemChitChildrenSource";
+import { DEFAULT_INLINE_GALLERY_SIZE } from "./GalleryMode";
 import { IButtonLibrary } from "./Game";
 import { Confirm, GameButton, ToggleGalleryButton } from "./GameButton";
 import { OrderedOutlet } from "./OrderedOutlet";
@@ -160,7 +161,9 @@ export abstract class Pick {
       if (c.renderInstance) {
         c.renderInstance.rootRenderInstance.markHasChitsEntering();
         if (c.renderInstance.absorbsClickEventsForChildren) {
-          this.closeGallery = c.renderInstance.rootRenderInstance.showGallery(new GalleryItemChitChildrenSource(c));
+          const source = new GalleryItemChitChildrenSource(c);
+          source.inlineGallerySize = DEFAULT_INLINE_GALLERY_SIZE;
+          this.closeGallery = c.renderInstance.rootRenderInstance.showGallery(source);
         }
       }
     });
@@ -249,17 +252,16 @@ export class ChitPick<T extends Chit> extends Pick {
     this.processFocus();
     this.button?.computeItemSource(this);
     if (this.button?.autoShow && this.button?.galleryItemSource) {
-      const inline = localStorage.galleryFullScreen !== `"modal"`; // hacky but maybe okay
       if (this.chits[0]) {
         const chit = this.chits[0];
 
         const source = this.button.galleryItemSource;
         if (chit.renderInstance) {
-          this.closeGallery = chit.renderInstance.rootRenderInstance.showGallery(source, inline);
+          this.closeGallery = chit.renderInstance.rootRenderInstance.showGallery(source);
         } else {
           this._unsub = chit.onChange("renderInstance", () => {
             if (chit.renderInstance) {
-              this.closeGallery = chit.renderInstance.rootRenderInstance.showGallery(source, inline);
+              this.closeGallery = chit.renderInstance.rootRenderInstance.showGallery(source);
             }
             this._unsub?.();
             this._unsub = undefined;

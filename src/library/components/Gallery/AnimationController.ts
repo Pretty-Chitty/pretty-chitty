@@ -6,10 +6,16 @@ export class AnimationController {
   public dirty = false;
   private tween: Tween<{ x: number }> | undefined;
   private offsetX = 0;
+  /** Where the pan is headed: the offset a running snap ends on, else the current one */
+  private targetOffsetX = 0;
   private tweenDuration = 250;
 
   getOffsetX(): number {
     return this.offsetX;
+  }
+
+  getTargetOffsetX(): number {
+    return this.targetOffsetX;
   }
 
   isAnimating(): boolean {
@@ -60,6 +66,7 @@ export class AnimationController {
   private applyPanOffset(delta: number, max: number, min: number, w: number, items: BuiltItem[]) {
     this.offsetX += delta;
     this.offsetX = Math.max(min - w / 2, Math.min(max + w / 2, this.offsetX));
+    this.targetOffsetX = this.offsetX;
     items.forEach((item) => {
       item.baseOffsetX = this.offsetX;
     });
@@ -87,6 +94,7 @@ export class AnimationController {
     const itemIndex = Math.round(target / (itemWidth + itemSpacing));
     target = itemIndex * (itemWidth + itemSpacing);
     target = Math.max(min, Math.min(max, target));
+    this.targetOffsetX = target;
 
     const duration = 0.0001 + Math.min(MAX_SNAP_DURATION, SNAP_DURATION_MULTIPLIER * Math.abs(target - this.offsetX));
 

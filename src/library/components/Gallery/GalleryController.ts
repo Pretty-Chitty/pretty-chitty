@@ -2,7 +2,7 @@ import { Object3D, Vector3 } from "three";
 import { GameTheme } from "../../game/GameTheme";
 import { SceneWrapper } from "../../rendering/outline";
 import { TextureReferenceCounterRootGroup } from "../../rendering/TextureReferenceCounter";
-import { GalleryItem, GallerySizeConfig, SummaryMode } from "./types";
+import { GalleryItem, GalleryScrollAnchor, GallerySizeConfig, SummaryMode } from "./types";
 import { CameraManager } from "./CameraManager";
 import { LayoutManager } from "./LayoutManager";
 import { AnimationController } from "./AnimationController";
@@ -18,6 +18,9 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
   private animationController: AnimationController;
 
   private zFactor = 3;
+
+  /** Where items added from now on come in from (a gallery moved down from full screen drops into the strip) */
+  enterFrom: "below" | "above" = "below";
 
   constructor(
     public sceneWrapper: SceneWrapper,
@@ -68,6 +71,48 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
     this.cameraManager.updateCameraPosition(0);
 
     this.pan(0, true);
+    this.applyPendingAnchor();
+  }
+
+  private pendingAnchor?: GalleryScrollAnchor;
+
+  /**
+   * Scrolls (without animating) to `anchor` as soon as the layout and items allow: a gallery moving between
+   * inline and full screen opens where the player left it.
+   */
+  startAt(anchor: GalleryScrollAnchor | undefined) {
+    this.pendingAnchor = anchor;
+    this.applyPendingAnchor();
+  }
+
+  private applyPendingAnchor() {
+    const anchor = this.pendingAnchor;
+    if (!anchor) return;
+    const { w } = this.layoutManager.getDimensions();
+    const { itemsPerPage, itemSpacing } = this.layoutManager.getStageDimensions();
+    const { w: itemWidth } = this.layoutManager.getItemDimensions();
+    if (!w || !itemsPerPage || !itemWidth) return;
+    const built = this.items.find((b) => b.id === anchor.id);
+    if (!built) return;
+    this.pendingAnchor = undefined;
+    const step = itemWidth + itemSpacing;
+    const index = Math.round(built.getIndex());
+    const first = anchor.align === "center" ? index - Math.floor((Math.min(itemsPerPage, this.items.length) - 1) / 2) : index;
+    const min = -(this.items.length - Math.min(this.items.length, itemsPerPage)) * step;
+    const target = Math.max(min, Math.min(0, -first * step));
+    this.pan(target - this.animationController.getOffsetX(), false);
+    this.pan(0, true);
+  }
+
+  /** The first item on screen once the pan settles: where the player is, to carry to another gallery */
+  firstVisibleItemId(): string | undefined {
+    if (this.items.length === 0) return undefined;
+    const { itemSpacing } = this.layoutManager.getStageDimensions();
+    const { w: itemWidth } = this.layoutManager.getItemDimensions();
+    const step = itemWidth + itemSpacing;
+    if (!step) return undefined;
+    const first = Math.round(-this.animationController.getTargetOffsetX() / step);
+    return this.items[Math.max(0, Math.min(this.items.length - 1, first))]?.id;
   }
 
   isAnimating() {
@@ -270,6 +315,7 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
           this.theme,
         );
         newItem.setZFactor(this.zFactor);
+        if (this.enterFrom === "above") newItem.enterSign = -1;
         reorderedItems.push(newItem);
         newItems.push(newItem);
       }
@@ -297,6 +343,7 @@ export class GalleryController implements TextureReferenceCounterRootGroup {
     if (newItems.length > 0 || itemsToDelete.length > 0 || this.items.length !== prevItemCount) {
       this.pan(0, true);
     }
+    this.applyPendingAnchor();
   }
 
   destroy() {

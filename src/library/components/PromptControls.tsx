@@ -11,8 +11,8 @@ import { ZINDEX_PROMPT_CONTROLS } from "../utilities/zIndex";
 import { GameButton, ToggleGalleryButton } from "../game/GameButton";
 import { useModalState } from "../hooks/useModalState";
 import { ContextGalleryDisplay } from "./ContextGalleryDisplay";
+import type { GalleryItemSource } from "./GalleryViewer";
 import { NoValidMovesPrompt } from "../game/Prompt";
-import { useButtonGalleriesOptions } from "../hooks/useButtonGalleriesOptions";
 
 function SimpleToggle({ checked }: { checked: boolean }) {
   const gameTheme = useGameTheme();
@@ -52,27 +52,28 @@ function GameButtonWrapper({ button }: { button: GameButton }) {
   const modalState = useModalState();
   const [source, setSource] = useEventChannelState(modalState.gallerySource);
   const [inlineSource, setInlineSource] = useEventChannelState(modalState.inlineGallerySource);
-  const [galleryDisplayMode] = useButtonGalleriesOptions();
 
   if (button instanceof ToggleGalleryButton) {
-    let highlight = false;
     let cb = button.cb;
+    const mine = (shown: GalleryItemSource | undefined) =>
+      !!shown &&
+      (button.galleryItemSource === shown ||
+        (!!shown.backingObject && button.galleryItemSource?.backingObject === shown.backingObject));
+    const inlineMine = mine(inlineSource);
+    const fullMine = mine(source);
+    const highlight = inlineMine || fullMine;
 
-    if (
-      (button.galleryItemSource === inlineSource && inlineSource) ||
-      (inlineSource?.backingObject && button.galleryItemSource?.backingObject === inlineSource.backingObject)
-    ) {
-      highlight = true;
-      cb = () => setInlineSource(undefined);
-    } else if (
-      (button.galleryItemSource === source && source) ||
-      (source?.backingObject && button.galleryItemSource?.backingObject === source.backingObject)
-    ) {
-      highlight = true;
-      cb = () => setSource(undefined);
+    if (highlight) {
+      // closes it wherever it shows
+      cb = () => {
+        if (inlineMine) setInlineSource(undefined);
+        if (fullMine) setSource(undefined);
+      };
     } else if (button.galleryItemSource) {
       const source = button.galleryItemSource;
-      cb = () => (galleryDisplayMode === "inline" ? setInlineSource(source) : setSource(source));
+      cb = () => {
+        modalState.openGallery(source);
+      };
     }
 
     return (

@@ -9,7 +9,7 @@ import { SceneWrapper } from "../../rendering/outline";
 import { requestSharedAnimationFrame } from "../../utilities/RequestSharedAnimationFrame";
 import { TextureReferenceCounter } from "../../rendering/TextureReferenceCounter";
 import { GalleryController } from "./GalleryController";
-import { GalleryItem, SummaryMode } from "./types";
+import { GalleryItem, GalleryScrollAnchor, SummaryMode } from "./types";
 import { GalleryKind, galleryRegistry } from "./registry";
 import { Chit } from "../../game/Chit";
 import { ChitGalleryItemInstance } from "../../rendering/ChitGalleryItemInstance";
@@ -43,10 +43,27 @@ export interface GalleryViewerProps {
   onClose?: () => void;
   onLongPress?: () => void;
   /**
-   * Full-screen galleries: tapping near any edge of the gallery, or swiping down on an item (anywhere but summaries
-   * that scroll), calls `onClose`.
+   * Full-screen galleries: tapping near any edge of the gallery calls `onClose`, and so does swiping down on an
+   * item (anywhere but summaries that scroll) unless `onSwipeDown` is given.
    */
   dismissGestures?: boolean;
+  /** A swipe down (the gallery follows the finger), anywhere but summaries that scroll */
+  onSwipeDown?: () => void;
+  /** A swipe up, anywhere but summaries that scroll; on the inline strip, one that starts on a draggable item drags it out instead */
+  onSwipeUp?: () => void;
+  /**
+   * Where the player is in this gallery, kept up to date as they scroll, and where the gallery starts when it
+   * opens with a new anchor object (the source carries it from inline to full screen and back).
+   */
+  anchor?: { scrollAnchor?: GalleryScrollAnchor };
+  /**
+   * While a swipe that would call `onSwipeUp` / `onSwipeDown` is under way: how far along it is (0 to 1), so
+   * whatever it reveals can follow the finger. Called once more with `undefined` when the swipe ends, `committed`
+   * telling whether it acted (the action has already run by then).
+   */
+  onSwipeProgress?: (direction: "up" | "down", progress: number | undefined, committed: boolean) => void;
+  /** Where newly shown items come in from (default below) */
+  enterFrom?: "below" | "above";
   showSummary?: SummaryMode;
   zFactor?: number;
   /** Lets tutorials find and point at this gallery's items (see `galleryRegistry`) */
@@ -65,8 +82,9 @@ function itemShows(item: GalleryItem, chit: Chit) {
   return shown instanceof Chit && shown !== chit && shown.functionallyIdentical(chit);
 }
 
-/** Full-screen galleries: how far (px) a swipe down must travel to dismiss, or how fast (px/ms) a shorter flick must be */
+/** How far (px) a swipe up or down must travel to act (at most, and less on a short gallery), or how fast (px/ms) a shorter flick must be */
 const DISMISS_DISTANCE = 120;
+const DISMISS_MIN_DISTANCE = 40;
 const DISMISS_FLING_MIN_DISTANCE = 30;
 const DISMISS_FLING_VELOCITY = 0.4;
 
@@ -75,6 +93,9 @@ function nearEdge(x: number, y: number, w: number, h: number) {
   const band = Math.max(32, Math.min(w, h) * 0.06);
   return x < band || y < band || x > w - band || y > h - band;
 }
+
+/** How far (px) a swipe up travels to bring the full-screen gallery all the way in */
+const EXPAND_FULL_DISTANCE = 260;
 
 /** Puts the canvas back after a dismissing swipe, sliding back when `animate` */
 function resetDismissOffset(el: HTMLElement | null, animate: boolean) {
@@ -93,6 +114,11 @@ export function GalleryViewer({
   onClose,
   onLongPress,
   dismissGestures = false,
+  onSwipeDown,
+  onSwipeUp,
+  anchor,
+  onSwipeProgress,
+  enterFrom = "below",
   itemSpacing = DEFAULT_ITEM_SPACING,
   tweenDuration = DEFAULT_TWEEN_DURATION,
   w = 0,
@@ -114,6 +140,14 @@ export function GalleryViewer({
   const theme = useGameTheme();
   const modalState = useModalState();
   const [galleryController] = useState(() => new GalleryController(new SceneWrapper(new Scene()), theme, angle, fov));
+  const anchorRef = useRef(anchor);
+  anchorRef.current = anchor;
+  const progressRef = useRef(onSwipeProgress);
+  progressRef.current = onSwipeProgress;
+  const enterFromRef = useRef(enterFrom);
+  enterFromRef.current = enterFrom;
+  // the anchor object this gallery last opened with: a new one (another source) starts where that one was left
+  const openedWith = useRef<object | undefined>(undefined);
 
   galleryController.setTweenDuration(tweenDuration);
   galleryController.showSummary = showSummary;
@@ -171,7 +205,14 @@ export function GalleryViewer({
   }, [kind, galleryController, w, h]);
 
   useEffect(() => {
+    galleryController.enterFrom = enterFromRef.current;
     galleryController.setItems(items);
+    if (items.length === 0) {
+      openedWith.current = undefined;
+    } else if (anchorRef.current !== openedWith.current) {
+      openedWith.current = anchorRef.current;
+      galleryController.startAt(anchorRef.current?.scrollAnchor);
+    }
     // a gallery opened again (or reused) starts where it belongs, not where a dismissing swipe left it
     if (items.length > 0) resetDismissOffset(refContainer.current, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -233,6 +274,16 @@ export function GalleryViewer({
       return { x: ev.center.x - rect.left, y: ev.center.y - rect.top };
     };
 
+    // Keep the source's anchor current: an item the gesture was on is centred in the next gallery, otherwise
+    // the next gallery starts on the same first item.
+    const noteAnchor = (item?: GalleryItem | null) => {
+      const holder = anchorRef.current;
+      if (!holder) return;
+      const id = item?.id ?? galleryController.firstVisibleItemId();
+      holder.scrollAnchor = id ? { id, align: item ? "center" : "start" } : undefined;
+    };
+    const swipeDown = onSwipeDown ?? (dismissGestures ? onClose : undefined);
+
     hammer.on("singletap", (ev) => {
       const pos = fixPosition(ev);
       if (dismissGestures && nearEdge(pos.x, pos.y, el.clientWidth, el.clientHeight)) {
@@ -250,8 +301,11 @@ export function GalleryViewer({
       }
     });
 
-    hammer.on("longtap", () => {
-      onLongPress?.();
+    hammer.on("longtap", (ev) => {
+      if (!onLongPress) return;
+      const pos = fixPosition(ev);
+      noteAnchor(galleryController.getItemAtPosition(pos.x, pos.y));
+      onLongPress();
     });
 
     let lastX: number | undefined = undefined;
@@ -260,7 +314,7 @@ export function GalleryViewer({
     // an item with a live DragPick drags it out onto the board; anything else scrolls the strip.
     // A scroll that leaves the strip through its top edge turns into a drag of the item it started
     // on, so a long diagonal pull toward the board still lands the piece.
-    let mode: "undecided" | "scroll" | "drag" | "summaries" | "dismiss" = "undecided";
+    let mode: "undecided" | "scroll" | "drag" | "summaries" | "dismiss" | "expand" = "undecided";
     let lastY: number | undefined = undefined;
     let summaryX = 0;
     let drag: ExternalDrag | undefined;
@@ -280,22 +334,26 @@ export function GalleryViewer({
     hammer.on("pan", (ev) => {
       if (mode === "undecided") {
         const rect = el.getBoundingClientRect();
-        startItem = dragsOut ? galleryController.getItemAtPosition(ev.center.x - ev.deltaX - rect.left, ev.center.y - ev.deltaY - rect.top) : null;
+        startItem = galleryController.getItemAtPosition(ev.center.x - ev.deltaX - rect.left, ev.center.y - ev.deltaY - rect.top);
         const upward = -ev.deltaY > Math.abs(ev.deltaX) * 0.58;
         const vertical = Math.abs(ev.deltaY) > Math.abs(ev.deltaX);
         const startY = ev.center.y - ev.deltaY - rect.top;
         const summariesScroll = galleryController.canScrollSummaries();
         const onScrollingSummary = summariesScroll && startY > galleryController.summariesTop();
         mode =
-          upward && beginDragOut(ev)
+          dragsOut && upward && beginDragOut(ev)
             ? "drag"
-            : dismissGestures && vertical && ev.deltaY > 0 && !onScrollingSummary
+            : swipeDown && vertical && ev.deltaY > 0 && !onScrollingSummary
               ? "dismiss"
-              : !dragsOut && vertical && summariesScroll
-                ? "summaries"
-                : "scroll";
+              : onSwipeUp && vertical && ev.deltaY < 0 && !onScrollingSummary
+                ? "expand"
+                : !dragsOut && vertical && summariesScroll
+                  ? "summaries"
+                  : "scroll";
         // a summary drag scrolls the one it started on
         summaryX = ev.center.x - ev.deltaX - rect.left;
+        // the full-screen gallery a swipe up brings in starts on the item it began on
+        if (mode === "expand") noteAnchor(startItem);
       } else if (mode === "scroll" && dragsOut && ev.center.y < el.getBoundingClientRect().top && beginDragOut(ev)) {
         // Put the strip back where the gesture found it, and carry on as a drag.
         if (lastX !== undefined) {
@@ -310,12 +368,23 @@ export function GalleryViewer({
         ev.preventDefault();
         return;
       }
+      if (mode === "expand") {
+        // the strip rises and fades with the finger while the full-screen gallery comes in over it
+        const dy = Math.min(0, ev.deltaY);
+        el.style.transition = "none";
+        el.style.transform = `translateY(${dy}px)`;
+        el.style.opacity = `${Math.max(0.3, 1 - -dy / Math.max(1, el.clientHeight))}`;
+        progressRef.current?.("up", Math.max(0, Math.min(1, -dy / EXPAND_FULL_DISTANCE)), false);
+        ev.preventDefault();
+        return;
+      }
       if (mode === "dismiss") {
         // the gallery follows the finger down, fading as it goes
         const dy = Math.max(0, ev.deltaY);
         el.style.transition = "none";
         el.style.transform = `translateY(${dy}px)`;
         el.style.opacity = `${Math.max(0.3, 1 - dy / Math.max(1, el.clientHeight))}`;
+        progressRef.current?.("down", Math.max(0, Math.min(1, dy / Math.max(1, el.clientHeight * 0.6))), false);
         ev.preventDefault();
         return;
       }
@@ -342,7 +411,8 @@ export function GalleryViewer({
     });
 
     hammer.on("pancancel", () => {
-      if (mode === "dismiss") resetDismissOffset(el, true);
+      if (mode === "dismiss" || mode === "expand") resetDismissOffset(el, true);
+      if (mode === "dismiss" || mode === "expand") progressRef.current?.(mode === "dismiss" ? "down" : "up", undefined, false);
       drag?.cancel();
       drag = undefined;
       mode = "undecided";
@@ -350,15 +420,28 @@ export function GalleryViewer({
     });
 
     hammer.on("panend", (ev) => {
-      if (mode === "dismiss") {
+      if (mode === "dismiss" || mode === "expand") {
+        const down = mode === "dismiss";
+        const act = down ? swipeDown : onSwipeUp;
+        // distance and speed in the swipe's direction
+        const sign = down ? 1 : -1;
         mode = "undecided";
-        const far = ev.deltaY > Math.min(DISMISS_DISTANCE, el.clientHeight * 0.2);
-        const flung = ev.deltaY > DISMISS_FLING_MIN_DISTANCE && ev.velocityY > DISMISS_FLING_VELOCITY;
-        if ((far || flung) && onClose) {
-          onClose();
+        const far = ev.deltaY * sign > Math.max(DISMISS_MIN_DISTANCE, Math.min(DISMISS_DISTANCE, el.clientHeight * 0.2));
+        const flung = ev.deltaY * sign > DISMISS_FLING_MIN_DISTANCE && ev.velocityY * sign > DISMISS_FLING_VELOCITY;
+        const committed = (far || flung) && !!act;
+        if (committed) {
+          noteAnchor(startItem);
+          // a swipe down carries on off the bottom
+          if (down) {
+            el.style.transition = "transform 200ms ease-in, opacity 200ms ease-in";
+            el.style.transform = `translateY(${el.clientHeight}px)`;
+            el.style.opacity = "0";
+          }
+          act!();
         } else {
           resetDismissOffset(el, true);
         }
+        progressRef.current?.(down ? "down" : "up", undefined, committed);
         return;
       }
       if (mode === "drag") {
@@ -376,6 +459,7 @@ export function GalleryViewer({
       lastX = undefined;
       galleryController.pan(lastVelocityX * VELOCITY_MULTIPLIER, true);
       lastVelocityX = 0;
+      noteAnchor();
     });
 
     let wheelTimeout: NodeJS.Timeout;
@@ -393,7 +477,10 @@ export function GalleryViewer({
       galleryController.pan(dy / WHEEL_SENSITIVITY, false);
       ev.preventDefault();
       clearTimeout(wheelTimeout);
-      wheelTimeout = setTimeout(() => galleryController.pan(0, true), WHEEL_SNAP_DELAY);
+      wheelTimeout = setTimeout(() => {
+        galleryController.pan(0, true);
+        noteAnchor();
+      }, WHEEL_SNAP_DELAY);
     };
 
     addWheelListener(el, wheelListener);
@@ -403,7 +490,7 @@ export function GalleryViewer({
       hammer.destroy();
       removeWheelListener(el, wheelListener);
     };
-  }, [galleryController, onClose, onLongPress, kind, modalState, dismissGestures]);
+  }, [galleryController, onClose, onLongPress, onSwipeDown, onSwipeUp, kind, modalState, dismissGestures]);
 
   if (!w || !h) {
     return null;

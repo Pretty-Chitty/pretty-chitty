@@ -40,13 +40,35 @@ export interface GalleryItemSource {
   registerUpdateHandler(cb: UpdateCallback): UpdateCallback;
   close(): void;
 
+  /** The inline strip's height. A source that has one can show inline as well as full screen. */
   inlineGallerySize?: number;
+
+  /**
+   * @internal Where the player left this source's gallery, so moving it between inline and full screen keeps
+   * their place. Written and read by the gallery viewer.
+   */
+  scrollAnchor?: GalleryScrollAnchor;
+
+  /**
+   * @internal Set when the player moves this gallery from full screen to inline: its items drop into the strip
+   * from above, the way they went. The inline strip uses it once.
+   */
+  enterFrom?: "above" | "below";
 
   /**
    * Opt-in (see `ToggleGalleryButton.holdOnCloseMs`): how long the inline strip keeps this
    * source's items and height after the source is closed, waiting for the next one.
    */
   inlineHoldOnCloseMs?: number;
+}
+
+/**
+ * A gallery's place: the item it was scrolled to. "start" puts the item first on screen (a scroll position);
+ * "center" puts it in the middle (an item the player pressed or swiped on).
+ */
+export interface GalleryScrollAnchor {
+  id: string;
+  align: "start" | "center";
 }
 
 export interface GallerySizeConfig {

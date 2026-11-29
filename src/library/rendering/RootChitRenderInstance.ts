@@ -4,7 +4,8 @@ import { Chit } from "../game/Chit";
 import { Box3, Group, Mesh, Object3D, Plane, Raycaster, Vector2, Vector3 } from "three";
 import { CameraWrapperPerspective } from "./CameraWrapperPerspective";
 import { LightWrapper } from "./LightWrapper";
-import { ModalState } from "../game/ModalState";
+import { GalleryOpenMode, ModalState } from "../game/ModalState";
+import { DEFAULT_INLINE_GALLERY_SIZE } from "../game/GalleryMode";
 import { GalleryItemSource } from "../components/GalleryViewer";
 import { chitsToGalleryItems } from "../utilities/GalleryItemConversion";
 import { GalleryItemRawSource } from "../game/GalleryItemRawSource";
@@ -408,19 +409,20 @@ export class RootChitRenderInstance extends ChitRenderInstance implements Textur
       if (this.modalState && chits.length >= 2) {
         const items = chitsToGalleryItems(chits);
         if (items.length >= 2) {
+          // Which of these did you mean? Picking one closes the list, unless that opened a gallery of its own
+          // in its place (a deck showing its cards).
+          const source = new GalleryItemRawSource(items);
+          source.inlineGallerySize = DEFAULT_INLINE_GALLERY_SIZE;
           items.forEach((item) => {
             const orig = item.onClick;
             if (orig) {
               item.onClick = () => {
                 orig();
-                if (this.modalState) {
-                  this.modalState.gallerySource.value = undefined;
-                  this.modalState.inlineGallerySource.value = undefined;
-                }
+                this.modalState?.closeGallery(source);
               };
             }
           });
-          this.modalState.gallerySource.value = new GalleryItemRawSource(items);
+          this.modalState.openGallery(source);
           return;
         }
       }
@@ -449,33 +451,25 @@ export class RootChitRenderInstance extends ChitRenderInstance implements Textur
       precision,
     );
     if (this.modalState && chits.length > 0) {
+      // details: always full screen, and closing them leaves the player's inline/full-screen choice alone
       const items = chitsToGalleryItems(chits);
-      this.modalState.gallerySource.value = new GalleryItemRawSource(items);
+      this.modalState.openGallery(new GalleryItemRawSource(items), "fullscreen");
     }
   }
 
-  public showGallery(source: GalleryItemSource, inline = false) {
-    if (this.modalState) {
-      const s = inline ? this.modalState.inlineGallerySource : this.modalState.gallerySource;
-      s.value = source;
-      return () => {
-        if (this.modalState!.inlineGallerySource.value === source) {
-          this.modalState!.inlineGallerySource.value = undefined;
-        }
-        if (this.modalState!.gallerySource.value === source) {
-          this.modalState!.gallerySource.value = undefined;
-        }
-      };
-    }
-    return () => {};
+  /**
+   * Opens a gallery and returns a function that closes it (if it is still showing). By default ("preferred") a
+   * source with an `inlineGallerySize` opens inline or full screen as the player last left one, and any other
+   * source opens full screen. `true` / `false` are the older spelling of "inline" / "preferred".
+   */
+  public showGallery(source: GalleryItemSource, mode: GalleryOpenMode | boolean = "preferred") {
+    const modalState = this.modalState;
+    if (!modalState) return () => {};
+    modalState.openGallery(source, mode === true ? "inline" : mode === false ? "preferred" : mode);
+    return () => modalState.closeGallery(source);
   }
   public hideGallery(source: GalleryItemSource) {
-    if (this.modalState && this.modalState.gallerySource.value === source) {
-      this.modalState.gallerySource.value = undefined;
-    }
-    if (this.modalState && this.modalState.inlineGallerySource.value === source) {
-      this.modalState.inlineGallerySource.value = undefined;
-    }
+    this.modalState?.closeGallery(source);
   }
 
   public handleZoom(x: number, y: number, dz: number, animate: boolean) {

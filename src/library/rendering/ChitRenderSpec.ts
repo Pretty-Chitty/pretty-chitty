@@ -11,6 +11,7 @@ import { IconMap } from "../utilities/CanvasStack/CanvasOperations";
 import { SplayCounter, SplayCounterOptions } from "./SplayCounter";
 import { fixBbox } from "../utilities/BboxUtils";
 import { GalleryItemChitChildrenSource } from "../game/GalleryItemChitChildrenSource";
+import { DEFAULT_INLINE_GALLERY_SIZE } from "../game/GalleryMode";
 import { IUpdatingCanvas } from "../utilities/IUpdatingCanvas";
 import { RichTextRenderOptionsParameters } from "../utilities/CanvasStack/RichTextRenderer";
 
@@ -104,7 +105,9 @@ export class ChitRenderSpec {
 
   public showChildrenAsGallery() {
     this.chit.onClick = () => {
-      this.chit.renderInstance?.rootRenderInstance.showGallery(new GalleryItemChitChildrenSource(this.chit));
+      const source = new GalleryItemChitChildrenSource(this.chit);
+      source.inlineGallerySize = DEFAULT_INLINE_GALLERY_SIZE;
+      this.chit.renderInstance?.rootRenderInstance.showGallery(source);
     };
 
     // TODO: this should be a highlight
