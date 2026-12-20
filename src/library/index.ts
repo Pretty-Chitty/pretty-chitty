@@ -36,7 +36,25 @@ export { OrderedOutlet } from "./game/OrderedOutlet";
 /** @group Chit Annotations */
 export { ChildOutlet, NonEditable, Ordered, Selectable } from "./utilities/Annotations";
 /** @group Chit Annotations */
-export type { SelectableChoice, SelectableConfig, SelectablePropertyInfo } from "./utilities/Annotations";
+export type {
+  SelectableChoice,
+  SelectableClause,
+  SelectableCondition,
+  SelectableConfig,
+  SelectablePlayerCounts,
+  SelectablePropertyInfo,
+  SelectableRestrictions,
+} from "./utilities/Annotations";
+/** @group Chit Annotations */
+export {
+  checkMatchOptionRestrictions,
+  conditionMatches,
+  playerCountAllowed,
+  resolveMatchOptions,
+  restrictionsAllow,
+} from "./utilities/MatchOptions";
+/** @group Chit Annotations */
+export type { AvailableMatchOption, MatchOptionValue, ResolvedMatchOptions } from "./utilities/MatchOptions";
 
 /** @group AI */
 export { defineAi } from "./game/ai/defineAi";

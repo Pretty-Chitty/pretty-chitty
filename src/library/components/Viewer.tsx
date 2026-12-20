@@ -185,7 +185,17 @@ export default function Viewer({
             let drew: boolean | undefined;
             if (!hardPaused) {
               // Clear canvas and render
-              drew = rendererWrapper.render(chitRenderInstance.sceneWrapper, chitRenderInstance.camera, context, theme, id);
+              // Motion blur while tweens run, and over a trail they left (the frame after they stop, or a change
+              // while it fades). Paused frames are drawn clean: no loop runs to fade a trail.
+              const blend = !paused && (renderNextFrame === true || rendererWrapper.isTrailing(context));
+              drew = rendererWrapper.render(
+                chitRenderInstance.sceneWrapper,
+                chitRenderInstance.camera,
+                context,
+                theme,
+                id,
+                blend,
+              );
 
               loadingState.setLoading(id, false);
 
@@ -215,6 +225,16 @@ export default function Viewer({
               timeState.setAnimationState(id, !paused);
             }
           } else {
+            // Nothing changed, but the motion blur trail the tweens left still fades out.
+            if (
+              chitRenderInstance &&
+              rendererWrapper &&
+              !paused &&
+              !hardPaused &&
+              rendererWrapper.isTrailing(context)
+            ) {
+              rendererWrapper.fade(chitRenderInstance.sceneWrapper, chitRenderInstance.camera, context, theme, id);
+            }
             timeState.setAnimationState(id, false);
             loadingState.setLoading(id, false);
           }

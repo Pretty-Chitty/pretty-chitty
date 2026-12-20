@@ -6,9 +6,40 @@ const NON_EDITABLE = "NonEditable";
 const SELECTABLE_KEY = "__selectableProperties";
 
 /**
+ * A test on earlier answers: maps a field name to the choice id (or ids) it must hold. It matches
+ * when every field named in it matches; a field matches when its answer is any of the listed ids
+ * (for a `multiple` field, when any selected id is listed).
+ */
+export type SelectableClause = Record<string, string | string[]>;
+
+/** One clause, or an array of clauses where any one matching counts (OR). */
+export type SelectableCondition = SelectableClause | SelectableClause[];
+
+/** Player counts allowed: an explicit list, or an inclusive range (either end may be left open). */
+export type SelectablePlayerCounts = number[] | { min?: number; max?: number };
+
+/**
+ * Restrictions on when a whole Selectable question, or one of its choices, is offered. All three
+ * must pass. Conditions may only name fields declared earlier on the chit (the player count is
+ * always chosen first), so every host can ask the questions in order.
+ *
+ * A question left with no choices is hidden and the match keeps the field's default. When an
+ * answer stops being allowed it falls back to the default, then to the first allowed choice; the
+ * engine applies the same rule to the options a match starts with (see `resolveMatchOptions`).
+ */
+export interface SelectableRestrictions {
+  /** Only offered at these player counts */
+  players?: SelectablePlayerCounts;
+  /** Only offered when this matches the earlier answers */
+  when?: SelectableCondition;
+  /** Not offered when this matches the earlier answers */
+  whenNot?: SelectableCondition;
+}
+
+/**
  * Represents a single choice option for a Selectable property.
  */
-export interface SelectableChoice {
+export interface SelectableChoice extends SelectableRestrictions {
   /** Unique identifier for this choice */
   id: string;
   /** Optional user-friendly label for this choice. If not provided, the id will be used. */
@@ -18,7 +49,7 @@ export interface SelectableChoice {
 /**
  * Configuration for a Selectable property.
  */
-export interface SelectableConfig {
+export interface SelectableConfig extends SelectableRestrictions {
   /** User-friendly label for the property */
   label: string;
   /** List of possible choices for this property */
@@ -265,8 +296,23 @@ export function FixChildOutlets(instance: Chit) {
  *     ],
  *   })
  *   public expansions: string[] = [];
+ *
+ *   @Selectable({
+ *     label: "Variant",
+ *     players: { min: 3 },                            // the question only appears for 3+ players
+ *     choices: [
+ *       { id: "classic" },
+ *       { id: "frenzy", whenNot: { difficulty: "hard" } },
+ *       { id: "flood", when: { expansions: "rivers" } },
+ *       { id: "duel", players: [2] },
+ *     ],
+ *   })
+ *   public variant: string = "classic";
  * }
  * ```
+ *
+ * Restrictions (`players`, `when`, `whenNot`) are plain data so they publish with the game; see
+ * {@link SelectableRestrictions}.
  *
  * @group Chit Annotations
  */

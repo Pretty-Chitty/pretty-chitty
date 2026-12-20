@@ -236,14 +236,26 @@ export function GalleryViewer({
       const isAnimating = galleryController.render();
 
       if (isAnimating || needsRedraw) {
-        ctx.canvas.width = w * rendererWrapper.pixelRatio;
-        ctx.canvas.height = h * rendererWrapper.pixelRatio;
-        ctx.clearRect(0, 0, w * rendererWrapper.pixelRatio, h * rendererWrapper.pixelRatio);
-        const drew = rendererWrapper.render(galleryController.sceneWrapper, galleryController.camera, ctx, theme);
+        const cw = w * rendererWrapper.pixelRatio;
+        const ch = h * rendererWrapper.pixelRatio;
+        // Setting the size wipes the canvas, and with it the last frame motion blur blends over: only when it changed.
+        if (ctx.canvas.width !== cw) ctx.canvas.width = cw;
+        if (ctx.canvas.height !== ch) ctx.canvas.height = ch;
+        const drew = rendererWrapper.render(
+          galleryController.sceneWrapper,
+          galleryController.camera,
+          ctx,
+          theme,
+          undefined,
+          isAnimating || rendererWrapper.isTrailing(ctx),
+        );
         // If render bailed (e.g. WebGL context lost), retry next frame even if
         // the controller has settled — otherwise the last frame of an animation
         // gets stuck on a stale snapshot.
         needsRedraw = !drew;
+      } else if (rendererWrapper.isTrailing(ctx)) {
+        // settled: the motion blur trail the motion left fades out
+        rendererWrapper.fade(galleryController.sceneWrapper, galleryController.camera, ctx, theme);
       }
     };
 

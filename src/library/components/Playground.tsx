@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from "react";
+import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
 
 import { Chit } from "../game/Chit";
 import {
@@ -42,6 +42,7 @@ import { PlayerProvider } from "../hooks/usePlayer";
 import { LoadingStateProvider, LoadingStates } from "../hooks/useLoadingStates";
 import { RootChit } from "../game/RootChit";
 import { SelectablePropertyInfo } from "../utilities/Annotations";
+import { checkMatchOptionRestrictions, resolveMatchOptions } from "../utilities/MatchOptions";
 
 type Layout = "tile" | "tab" | "phone";
 
@@ -147,11 +148,17 @@ function NewMatchDialog({
     }
   }, [open, defaultPlayerCount, defaultMatchOptions]);
 
+  // Only the questions and choices this player count and the earlier answers allow
+  const resolved = useMemo(
+    () => resolveMatchOptions(configOptions, playerCount, matchOptions),
+    [configOptions, playerCount, matchOptions],
+  );
+
   const handleCreate = () => {
     onCreate(
       name,
       playerCount,
-      matchOptions,
+      resolved.values,
       aiSeats.filter((seat) => seat < playerCount),
     );
     onClose();
@@ -209,16 +216,16 @@ function NewMatchDialog({
               ))}
             </FormGroup>
           </FormControl>
-          {configOptions.map((option) => {
+          {resolved.visible.map(({ option, choices, value }) => {
             const setOption = (value: unknown) =>
               setMatchOptions((prev: any) => ({ ...prev, [option.fieldName]: value }));
             if (option.config.multiple) {
-              const selected: string[] = matchOptions[option.fieldName] ?? option.currentValue ?? [];
+              const selected = value as string[];
               return (
                 <FormControl key={option.fieldName} component="fieldset">
                   <FormLabel component="legend">{option.config.label}</FormLabel>
                   <FormGroup>
-                    {option.config.choices.map((choice) => (
+                    {choices.map((choice) => (
                       <FormControlLabel
                         key={choice.id}
                         label={choice.label ?? choice.id}
@@ -244,11 +251,11 @@ function NewMatchDialog({
               <FormControl key={option.fieldName} fullWidth>
                 <InputLabel>{option.config.label}</InputLabel>
                 <Select
-                  value={matchOptions[option.fieldName] ?? option.currentValue}
+                  value={value}
                   label={option.config.label}
                   onChange={(e) => setOption(e.target.value)}
                 >
-                  {option.config.choices.map((choice) => (
+                  {choices.map((choice) => (
                     <MenuItem key={choice.id} value={choice.id}>
                       {choice.label ?? choice.id}
                     </MenuItem>
@@ -724,6 +731,9 @@ export default function Playground({ game }: { game: Game<any, any> }) {
     const tempRoot = new game.chitLibrary.Root() as RootChit<any>;
     const defaultPlayerCount = tempRoot.setupDemoGame();
     const configOptions = tempRoot.getConfigurationOptions();
+    for (const problem of checkMatchOptionRestrictions(configOptions)) {
+      console.warn(`Selectable restrictions: ${problem}`);
+    }
     const defaultMatchOptions = tempRoot.getCurrentlySelectedMatchOptions();
     return {
       configOptions,

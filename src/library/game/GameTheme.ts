@@ -70,6 +70,11 @@ export class GameTheme {
   public chitHighlightColor = "#66d5c1";
   public chitOutlineWidth = 3;
   public chitOutlineStrength = 0.75;
+  /**
+   * Motion blur while a panel or gallery animates: the share of the previous frame kept under each new one, the same
+   * every frame whatever its duration. 0 turns it off.
+   */
+  public motionBlur = 0.35;
 
   public panelSelectionCutoutBackground = "#ffffff";
   public panelSelectionCutoutSelected = "#66d5c1";

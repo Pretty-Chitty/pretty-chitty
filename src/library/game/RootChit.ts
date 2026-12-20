@@ -1,4 +1,5 @@
 import { NonEditable, getSelectableProperties, SelectablePropertyInfo } from "../utilities/Annotations";
+import { resolveMatchOptions } from "../utilities/MatchOptions";
 import { Chit } from "./Chit";
 import { DropdownChit } from "./DropdownChit";
 import { OrderedOutlet } from "./OrderedOutlet";
@@ -82,13 +83,17 @@ export class RootChit<P extends PlayerChit> extends Chit {
     return result;
   }
 
-  /** @internal */
-  public processMatchOptions(options: any): void {
-    const selectables = this.getConfigurationOptions();
-    for (const selectable of selectables) {
-      if (options[selectable.fieldName] !== undefined) {
-        (this as any)[selectable.fieldName] = options[selectable.fieldName];
-      }
+  /**
+   * Applies a match's options. Answers the options' restrictions don't allow (for this player
+   * count, or given the earlier answers) are replaced as `resolveMatchOptions` describes, so a
+   * match never starts with a combination the lobby wouldn't offer.
+   *
+   * @internal
+   */
+  public processMatchOptions(options: any, playerCount?: number): void {
+    const { values } = resolveMatchOptions(this.getConfigurationOptions(), playerCount, options ?? {});
+    for (const [fieldName, value] of Object.entries(values)) {
+      (this as any)[fieldName] = value;
     }
   }
 }

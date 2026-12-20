@@ -21,6 +21,20 @@ interface ComposerEntry {
   lastUsed: number;
 }
 
+const FRAME_60HZ = 1000 / 60;
+
+/** What the motion blur knows about a 2D canvas it draws to. */
+interface CanvasDrawState {
+  // size when last drawn: a resize wipes the canvas, leaving nothing to blend over
+  width: number;
+  height: number;
+  // how much of the canvas is still older frames under the latest one (0 once a clean frame is drawn)
+  trail: number;
+  // when it was last drawn, and the running average of the time between its frames (ms)
+  at: number;
+  interval: number;
+}
+
 class WebGLRendererWrapper {
   public referenceCount = 0;
   private renderer: WebGLRenderer;
@@ -40,6 +54,8 @@ class WebGLRendererWrapper {
   private _lastRestoreAttemptAt = 0;
   private static RESTORE_BACKOFF_MS = 250;
   private _dirtyCallbacks = new Set<() => void>();
+  // motion blur's state for each 2D canvas drawn to
+  private _lastDraw = new WeakMap<CanvasRenderingContext2D, CanvasDrawState>();
   public readonly isWebGL2: boolean;
 
   constructor() {
@@ -309,7 +325,87 @@ class WebGLRendererWrapper {
     }
   }
 
+  /**
+   * Render a frame and copy it to context2d's canvas. With blend, it goes over the canvas's last frame (motion blur),
+   * and the trail that leaves fades out over the next frames that call fade() instead of rendering.
+   */
   render(
+    sceneWrapper: SceneWrapper,
+    camera: Camera,
+    context2d: CanvasRenderingContext2D,
+    theme: GameTheme,
+    viewerId?: string,
+    blend = false,
+  ): boolean {
+    if (!this.renderToWebGL(sceneWrapper, camera, context2d, theme, viewerId)) return false;
+    const state = this.drawState(context2d);
+    // (keepFor also notes this draw's size, so it runs for clean frames too)
+    const kept = this.keepFor(state, context2d, theme);
+    const keep = blend ? kept : 0;
+    // whatever was on the canvas is a different frame: it now weighs keep, and fades from there
+    state.trail = keep > 1 / 255 ? keep : 0;
+    this.present(context2d, state.trail);
+    return true;
+  }
+
+  /** Whether context2d's canvas still shows a motion blur trail, which fade() should be called to clear. */
+  isTrailing(context2d: CanvasRenderingContext2D): boolean {
+    return (this._lastDraw.get(context2d)?.trail ?? 0) > 0;
+  }
+
+  /**
+   * One step of a motion blur trail fading out once the scene has stopped: render the (unchanged) frame again and
+   * blend it over the canvas. Once the trail would weigh less than MOTION_BLUR_SETTLED, draws the clean frame and
+   * ends it. Returns false if the render bailed (context lost): the trail is still there to fade on a later call.
+   */
+  fade(
+    sceneWrapper: SceneWrapper,
+    camera: Camera,
+    context2d: CanvasRenderingContext2D,
+    theme: GameTheme,
+    viewerId?: string,
+  ): boolean {
+    const state = this._lastDraw.get(context2d);
+    if (!state || state.trail === 0) return true;
+    if (!this.renderToWebGL(sceneWrapper, camera, context2d, theme, viewerId)) return false;
+    const keep = this.keepFor(state, context2d, theme);
+    const trail = state.trail * keep;
+    const settled = trail < WebGLRendererWrapper.MOTION_BLUR_SETTLED;
+    state.trail = settled ? 0 : trail;
+    this.present(context2d, settled ? 0 : keep);
+    return true;
+  }
+
+  // A motion blur trail lighter than this is dropped for the clean frame.
+  private static MOTION_BLUR_SETTLED = 0.05;
+
+  private drawState(context2d: CanvasRenderingContext2D) {
+    let state = this._lastDraw.get(context2d);
+    if (!state) this._lastDraw.set(context2d, (state = { width: 0, height: 0, trail: 0, at: 0, interval: FRAME_60HZ }));
+    return state;
+  }
+
+  /**
+   * The share of the canvas's last frame to keep under the next one: theme.motionBlur is that share per 60 Hz frame,
+   * prorated to this canvas's frame interval, so the trail lasts as long at 120 Hz. The interval is a running average,
+   * not this frame's own time: prorating each frame by its own time made a late frame drop most of its blur, so the
+   * ghost flickered on exactly the hitches. 0 if the canvas was resized since (that wiped it). Notes this draw.
+   */
+  private keepFor(state: CanvasDrawState, context2d: CanvasRenderingContext2D, theme: GameTheme) {
+    const now = performance.now();
+    const dt = now - state.at;
+    // consecutive frames only: the first draw after a pause says nothing about the frame rate
+    if (state.at > 0 && dt < 100) state.interval += (Math.max(4, dt) - state.interval) * 0.1;
+    state.at = now;
+
+    const { width, height } = context2d.canvas;
+    const sameSize = state.width === width && state.height === height;
+    state.width = width;
+    state.height = height;
+    return sameSize && theme.motionBlur > 0 ? Math.pow(theme.motionBlur, state.interval / FRAME_60HZ) : 0;
+  }
+
+  private renderToWebGL(
     sceneWrapper: SceneWrapper,
     camera: Camera,
     context2d: CanvasRenderingContext2D,
@@ -388,11 +484,23 @@ class WebGLRendererWrapper {
         return false;
       }
 
-      // Copy the rendered result to the 2D canvas.
-      // WebGL origin is bottom-left; canvas/DOM is top-left. When the renderer
-      // is larger than this viewer (multi-viewer sharing), the rendered region
-      // sits at the bottom of the WebGL canvas, so offset by the difference.
-      const webglCanvas = this.renderer.domElement;
+      return true;
+    } finally {
+      entry.referenceCount--;
+    }
+  }
+
+  /**
+   * Copy the WebGL canvas's frame (rendered for context2d) onto context2d's canvas: over what is there, which is
+   * faded to keep first, or, with keep 0, in its place.
+   */
+  private present(context2d: CanvasRenderingContext2D, keep: number) {
+    const { width, height } = context2d.canvas;
+    // WebGL origin is bottom-left; canvas/DOM is top-left. When the renderer
+    // is larger than this viewer (multi-viewer sharing), the rendered region
+    // sits at the bottom of the WebGL canvas, so offset by the difference.
+    const webglCanvas = this.renderer.domElement;
+    const copy = () =>
       context2d.drawImage(
         webglCanvas,
         0,
@@ -404,9 +512,23 @@ class WebGLRendererWrapper {
         width,
         height,
       );
-      return true;
-    } finally {
-      entry.referenceCount--;
+
+    if (keep > 0) {
+      // Motion blur: fade what is there to keep, then add (1 - keep) of the new frame. The canvas works in
+      // premultiplied colour, so "lighter" makes exactly keep*old + (1-keep)*new, transparent pixels included (plain
+      // source-over at partial alpha would never fade the trail where the new frame is transparent).
+      context2d.save();
+      context2d.globalCompositeOperation = "destination-in";
+      context2d.fillStyle = `rgba(0,0,0,${keep})`;
+      context2d.fillRect(0, 0, width, height);
+      context2d.globalCompositeOperation = "lighter";
+      context2d.globalAlpha = 1 - keep;
+      copy();
+      context2d.restore();
+    } else {
+      // A clean frame replaces whatever is there, a blended frame's ghost included.
+      context2d.clearRect(0, 0, width, height);
+      copy();
     }
   }
 
